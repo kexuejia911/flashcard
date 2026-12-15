@@ -47,13 +47,13 @@
 - `src-tauri/src/srs.rs`：FSRS 调度纯函数 + 单测
 - `src-tauri/src/audio.rs`：从有道下载真人发音
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / review_stats / export_words / import_words`，启动时建表、挂载词库
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / reset_progress / review_stats / export_words / import_words`，启动时建表、挂载词库
 - `scripts/build_ecdict.py`：下载 ECDICT 固定提交的 CSV（缓存在 `.cache/ecdict/`），生成 `ecdict(word, phonetic, translation, rank, definition)` 表。只用 Python 标准库；表结构要和 `db::ECDICT_SCHEMA` 一致
 - `src/i18n.ts`：界面语言。文案直接写 `t("中文", "English")`，不建词条表；模块顶层的标签写成函数（`label: () => t(...)`）在渲染时取。切换语言后 App 给 `<main>` 换 `key` 整页重建。Rust 返回的错误是中文，英文界面下用 `trError` 按固定文案 / 前缀翻译（改 Rust 错误文案时要同步）
 - `src/MeaningSwitch.tsx`：通用分段按钮 `Segmented`、复习页的释义「中 / EN」快速切换、`useMeaningLang`（复习页、单词页、设置页共用；单词页只跟着设置显示，没有切换按钮）
 - `src/api.ts`：前端调用封装、播放逻辑（`get_audio` 取回 mp3 字节转成 Blob 播放，失败用系统语音）、本地设置（localStorage）、状态判断、时间格式化、搜索匹配
 - `src/App.tsx`：顶栏和「复习 / 单词 / 统计 / 设置」标签切换，界面语言状态也在这里；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
-- `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`，含「恢复词库释义」；词性用 `PosPicker` 点选，存的还是空格分隔的字符串，新选的接在后面）、搜索、星标 / 暂停、按状态筛选和排序
+- `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`，含「恢复词库释义」「重置进度」（点两次确认）；词性用 `PosPicker` 点选，存的还是空格分隔的字符串，新选的接在后面）、搜索、星标 / 暂停、按状态筛选和排序
 - `src/Review.tsx`：复习界面、快捷键、例句高亮、星标（M）/ 暂停（S）、撤销（Ctrl+Z）。撤销靠前端在本次复习里记下每次评分或暂停前的单词（不跨会话）：评分用 `db::undo_review` 恢复状态并删掉该词最后一条日志，暂停就是取消暂停
 - `src/Settings.tsx`：设置页（界面语言、释义语言、每日新词上限、自动发音、真人发音开关），下面嵌着导入导出面板
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
@@ -73,6 +73,7 @@
 - `review_state(word_id PK, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：没有行就是新词。`phase` 1 学习中 / 2 复习 / 3 重新学习
 - `review_log(id, word_id, rating 1-4, reviewed_at)`
 - 删除单词时，同一个事务里一并删除 `review_state` 和 `review_log`
+- 重置复习进度（`db::reset_progress`）只删 `review_state`，变回新词；`review_log` 保留，所以统计的历史次数不变。今天复习过又重置的词，今天再学不占新词名额（`new_learned_since` 按最早一次复习算）
 - 加词、改拼写、导入都要求词在词库里（`db::require_in_dict`，忽略大小写）；没有就报 `WordError::NotInDict`，带上 `db::suggest` 的候选（同首字母、长度差 ≤ 2、编辑距离 ≤ 2，按距离再按词频排，最多 5 个）
 
 ## 外部接口
@@ -103,15 +104,14 @@
 
 ## 待做（大致顺序）
 
-1. 重置某个词的复习进度
-2. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
-3. 单词本 / 标签：按词书或来源分组，只复习某一组
-4. 深色模式（跟随系统）
-5. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-6. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
-7. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-8. 预装词书（优先级低，用户觉得用的人不多）：用 ECDICT 的考试标签（中考 / 高考 / 四六级 / 考研 / 托福 / 雅思 / GRE）一键批量加词，需要在生成脚本里保留 `tag` 列
-9. 图片（用户暂时不要）
+1. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
+2. 单词本 / 标签：按词书或来源分组，只复习某一组
+3. 深色模式（跟随系统）
+4. 复习提醒：有到期单词时弹系统通知，或常驻托盘
+5. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
+6. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+7. 预装词书（优先级低，用户觉得用的人不多）：用 ECDICT 的考试标签（中考 / 高考 / 四六级 / 考研 / 托福 / 雅思 / GRE）一键批量加词，需要在生成脚本里保留 `tag` 列
+8. 图片（用户暂时不要）
 
 ## 常用命令
 

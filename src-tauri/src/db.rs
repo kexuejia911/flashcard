@@ -195,6 +195,14 @@ pub fn set_flags(
     get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
+/// 重置复习进度：删掉复习状态，变回新词（按添加顺序重新排进新词里）。
+/// 复习记录 `review_log` 保留，统计里的历史次数不变；暂停、星标和用户写的内容都不动。
+pub fn reset_progress(conn: &Connection, id: i64) -> Result<Word, WordError> {
+    get_word(conn, id)?.ok_or(WordError::NotFound)?;
+    conn.execute("DELETE FROM review_state WHERE word_id = ?1", [id])?;
+    get_word(conn, id)?.ok_or(WordError::NotFound)
+}
+
 /// 最新添加的排在前面。
 pub fn list_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
     let mut stmt = conn.prepare(&format!(
@@ -1077,6 +1085,31 @@ mod tests {
             Err(WordError::NotFound)
         );
         assert!(reset_custom(&c, 999).is_err());
+    }
+
+    #[test]
+    fn reset_progress_makes_word_new_again() {
+        let c = mem();
+        let w = add_word(&c, "cat", "", "备注").unwrap();
+        save_review(&c, w.id, &state(5), 999, 3, 100).unwrap();
+        set_flags(&c, w.id, None, Some(true)).unwrap();
+
+        let after = reset_progress(&c, w.id).unwrap();
+        assert_eq!((after.due_at, after.srs), (None, None));
+        assert_eq!((after.note.as_str(), after.flagged), ("备注", true));
+        let logs: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM review_log WHERE word_id = ?1",
+                [w.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(logs, 1, "复习记录保留");
+        // 变回新词，会出现在复习队列的新词里
+        let q = review_queue(&c, 0, 0, None).unwrap();
+        assert_eq!(q.iter().map(|x| x.id).collect::<Vec<_>>(), vec![w.id]);
+
+        assert_eq!(reset_progress(&c, 9999), Err(WordError::NotFound));
     }
 
     #[test]

@@ -10,6 +10,7 @@ import {
   listWords,
   matchesQuery,
   playWord,
+  resetProgress,
   resetWordContent,
   setWordFlags,
   shownMeaning,
@@ -205,6 +206,19 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     });
   }
 
+  async function onResetProgress(id: number) {
+    const updated = await resetProgress(id); // 出错时抛给编辑框显示
+    replace(updated);
+    setEditingId(null);
+    setMessage({
+      text: t(
+        `「${updated.word}」的复习进度已重置，会作为新词重新学`,
+        `Progress of "${updated.word}" reset; it will be learned again as a new word`,
+      ),
+    });
+    onChanged();
+  }
+
   async function onReset(id: number) {
     const updated = await resetWordContent(id); // 出错时抛给编辑框显示
     replace(updated);
@@ -327,6 +341,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                 word={w}
                 onSave={(fields) => onSave(w.id, fields)}
                 onReset={() => onReset(w.id)}
+                onResetProgress={() => onResetProgress(w.id)}
                 onCancel={() => setEditingId(null)}
               />
             ) : (
@@ -434,11 +449,13 @@ function EditRow({
   word: w,
   onSave,
   onReset,
+  onResetProgress,
   onCancel,
 }: {
   word: Word;
   onSave: (fields: WordFields) => Promise<void>;
   onReset: () => Promise<void>;
+  onResetProgress: () => Promise<void>;
   onCancel: () => void;
 }) {
   const [f, setF] = useState<WordFields>({
@@ -452,6 +469,8 @@ function EditRow({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 重置进度要点两次（第一次变成「确认重置」）
+  const [confirmProgress, setConfirmProgress] = useState(false);
   const set = (key: keyof WordFields) => (e: { target: { value: string } }) =>
     setF((old) => ({ ...old, [key]: e.target.value }));
 
@@ -468,16 +487,25 @@ function EditRow({
     }
   }
 
-  async function reset() {
+  /** 恢复词库释义 / 重置进度：成功后编辑框会被关掉，出错时显示在编辑框里 */
+  async function run(action: () => Promise<void>) {
     if (saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onReset();
+      await action();
     } catch (err) {
       setError(trError(err));
       setSaving(false);
     }
+  }
+
+  function resetProgressClick() {
+    if (!confirmProgress) {
+      setConfirmProgress(true);
+      return;
+    }
+    run(onResetProgress);
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -513,9 +541,24 @@ function EditRow({
                 "丢掉自己改过的词性、中英文释义，换回词库里的（例句和备注不动）",
                 "Discard your edited part of speech and definitions (examples and note are kept)",
               )}
-              onClick={reset}
+              onClick={() => run(onReset)}
             >
               {t("恢复词库释义", "Restore dictionary entry")}
+            </button>
+          )}
+          {w.srs !== null && (
+            <button
+              type="button"
+              className={confirmProgress ? "danger confirm" : "ghost"}
+              disabled={saving}
+              title={t(
+                "清掉这个词的复习进度，变回新词重新学（单词内容、复习记录和统计不变）",
+                "Clear this word's progress so it is learned again as a new word (content, history and stats are kept)",
+              )}
+              onClick={resetProgressClick}
+              onMouseLeave={() => setConfirmProgress(false)}
+            >
+              {confirmProgress ? t("确认重置", "Confirm reset") : t("重置进度", "Reset progress")}
             </button>
           )}
         </div>

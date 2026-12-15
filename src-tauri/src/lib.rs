@@ -147,6 +147,12 @@ fn undo_review(
     })
 }
 
+/// 重置复习进度：变回新词，复习记录保留。
+#[tauri::command]
+fn reset_progress(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
+    db::reset_progress(&*state.conn()?, id).map_err(|e| e.to_string())
+}
+
 /// 暂停 / 恢复、加星标 / 取消星标（不传的不改）
 #[tauri::command]
 fn set_word_flags(
@@ -234,6 +240,7 @@ pub fn run() {
             review_word,
             undo_review,
             set_word_flags,
+            reset_progress,
             review_stats,
             export_words,
             import_words

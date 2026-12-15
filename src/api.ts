@@ -148,6 +148,9 @@ export const isDueToday = (w: Word) => !w.suspended && w.dueAt !== null && w.due
 export const LEECH_LAPSES = 4;
 export const isLeech = (w: Word) => (w.srs?.lapses ?? 0) >= LEECH_LAPSES;
 
+/** 重置复习进度：变回新词（复习记录保留，统计不变） */
+export const resetProgress = (id: number) => invoke<Word>("reset_progress", { id });
+
 /** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
 export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?: boolean }) =>
   invoke<Word>("set_word_flags", { id, suspended: flags.suspended ?? null, flagged: flags.flagged ?? null });
