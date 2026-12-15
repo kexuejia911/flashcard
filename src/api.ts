@@ -24,8 +24,12 @@ export interface Word {
 export interface SrsState {
   reps: number;
   lapses: number;
-  ease: number;
+  /** 稳定性（天）：记忆保持率降到 90% 所需天数 */
+  stability: number;
+  /** 难度 1–10 */
+  difficulty: number;
   intervalDays: number;
+  lastReview: number;
 }
 
 export interface ReviewItem {

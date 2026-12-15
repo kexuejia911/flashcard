@@ -5,10 +5,12 @@
 //! - 导入 CSV / TXT：有表头就按表头认列；没表头时第 1 列是单词、第 2 列是中文释义
 
 use crate::db::Word;
+use crate::srs::{self, SrsState};
 use serde::{Deserialize, Serialize};
 
 pub const BACKUP_APP: &str = "flashcard";
-pub const BACKUP_VERSION: u32 = 1;
+/// 2：复习进度改为 FSRS（stability / difficulty / lastReview）；仍能导入 1 版（ease）的备份
+pub const BACKUP_VERSION: u32 = 2;
 
 /// 导入 / 导出的一条单词
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -25,14 +27,38 @@ pub struct Entry {
     pub review: Option<ReviewBackup>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ReviewBackup {
     pub due_at: i64,
     pub reps: i64,
     pub lapses: i64,
-    pub ease: f64,
     pub interval_days: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stability: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_review: Option<i64>,
+    /// 1 版备份（SM-2）才有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ease: Option<f64>,
+}
+
+impl ReviewBackup {
+    /// 换成调度状态；缺 FSRS 字段时（旧版备份）由 ease 和间隔换算。
+    pub fn to_state(&self) -> SrsState {
+        let interval_days = self.interval_days.max(0);
+        let (s0, d0) = srs::from_sm2(self.ease.unwrap_or(2.5), interval_days);
+        SrsState {
+            reps: self.reps.max(0),
+            lapses: self.lapses.max(0),
+            stability: self.stability.filter(|s| *s > 0.0).unwrap_or(s0),
+            difficulty: self.difficulty.unwrap_or(d0).clamp(1.0, 10.0),
+            interval_days,
+            last_review: self.last_review.unwrap_or(self.due_at - interval_days * srs::DAY),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,8 +85,11 @@ impl From<&Word> for Entry {
                     due_at,
                     reps: s.reps,
                     lapses: s.lapses,
-                    ease: s.ease,
                     interval_days: s.interval_days,
+                    stability: Some(s.stability),
+                    difficulty: Some(s.difficulty),
+                    last_review: Some(s.last_review),
+                    ease: None,
                 }),
                 _ => None,
             },
@@ -228,7 +257,6 @@ fn clean(entries: Vec<Entry>) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::srs::SrsState;
 
     fn word(w: &str, reviewed: bool) -> Word {
         Word {
@@ -242,7 +270,14 @@ mod tests {
             audio_file: Some("1.mp3".into()),
             created_at: 100,
             due_at: reviewed.then_some(5000),
-            srs: reviewed.then_some(SrsState { reps: 2, lapses: 1, ease: 2.3, interval_days: 5 }),
+            srs: reviewed.then_some(SrsState {
+                reps: 2,
+                lapses: 1,
+                stability: 5.5,
+                difficulty: 6.0,
+                interval_days: 5,
+                last_review: 4000,
+            }),
         }
     }
 
@@ -254,7 +289,18 @@ mod tests {
         assert_eq!(entries[0], Entry::from(&word("apple", true)));
         let r = entries[0].review.as_ref().unwrap();
         assert_eq!((r.due_at, r.reps, r.lapses, r.interval_days), (5000, 2, 1, 5));
+        assert_eq!(r.to_state(), word("apple", true).srs.unwrap());
         assert_eq!(entries[1].review, None);
+    }
+
+    #[test]
+    fn json_v1_backup_with_ease_still_imports() {
+        let json = r#"{"app":"flashcard","version":1,"exportedAt":1,"words":[
+            {"word":"old","review":{"dueAt":3000000,"reps":2,"lapses":0,"ease":2.5,"intervalDays":10}}]}"#;
+        let st = parse_json(json).unwrap()[0].review.as_ref().unwrap().to_state();
+        assert_eq!((st.reps, st.interval_days, st.stability), (2, 10, 10.0));
+        assert_eq!(st.last_review, 3000000 - 10 * srs::DAY);
+        assert!((st.difficulty - 5.28).abs() < 0.01);
     }
 
     #[test]

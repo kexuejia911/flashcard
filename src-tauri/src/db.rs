@@ -31,10 +31,18 @@ pub struct Word {
     pub srs: Option<SrsState>,
 }
 
+/// 当前表结构版本
+pub const SCHEMA_VERSION: i64 = 4;
+
 /// 打开数据库后调用：按 `PRAGMA user_version` 逐步迁移表结构。
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    migrate_to(conn, SCHEMA_VERSION)
+}
+
+/// 迁移到指定版本（单测里用来造旧版本数据库）。
+fn migrate_to(conn: &Connection, target: i64) -> rusqlite::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 {
+    if version < 1 && target >= 1 {
         conn.execute_batch(
             "CREATE TABLE words (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,7 +55,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 1;",
         )?;
     }
-    if version < 2 {
+    if version < 2 && target >= 2 {
         conn.execute_batch(
             "CREATE TABLE review_state (
                 word_id        INTEGER PRIMARY KEY REFERENCES words(id),
@@ -68,7 +76,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 2;",
         )?;
     }
-    if version < 3 {
+    if version < 3 && target >= 3 {
         conn.execute_batch(
             "ALTER TABLE words ADD COLUMN meaning    TEXT NOT NULL DEFAULT '';
             ALTER TABLE words ADD COLUMN example    TEXT NOT NULL DEFAULT '';
@@ -76,7 +84,46 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 3;",
         )?;
     }
+    if version < 4 && target >= 4 {
+        migrate_v4(conn)?;
+    }
     Ok(())
+}
+
+/// v4：调度从 SM-2 换成 FSRS。加 stability / difficulty / last_review，把旧进度换算过来，去掉 ease。
+fn migrate_v4(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        conn.execute_batch(
+            "ALTER TABLE review_state ADD COLUMN stability   REAL    NOT NULL DEFAULT 1;
+             ALTER TABLE review_state ADD COLUMN difficulty  REAL    NOT NULL DEFAULT 5;
+             ALTER TABLE review_state ADD COLUMN last_review INTEGER NOT NULL DEFAULT 0;",
+        )?;
+        let old: Vec<(i64, f64, i64, i64, Option<i64>)> = conn
+            .prepare(
+                "SELECT rs.word_id, rs.ease, rs.interval_days, rs.due_at,
+                        (SELECT MAX(reviewed_at) FROM review_log l WHERE l.word_id = rs.word_id)
+                 FROM review_state rs",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, ease, interval, due_at, last_log) in old {
+            let (stability, difficulty) = crate::srs::from_sm2(ease, interval);
+            let last_review = last_log.unwrap_or(due_at - interval * crate::srs::DAY);
+            conn.execute(
+                "UPDATE review_state SET stability = ?2, difficulty = ?3, last_review = ?4 WHERE word_id = ?1",
+                params![id, stability, difficulty, last_review],
+            )?;
+        }
+        conn.execute_batch("ALTER TABLE review_state DROP COLUMN ease; PRAGMA user_version = 4;")
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 pub fn now_secs() -> i64 {
@@ -87,8 +134,8 @@ pub fn now_secs() -> i64 {
 }
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
-        rs.due_at, rs.reps, rs.lapses, rs.ease, rs.interval_days,
-        w.meaning, w.example, w.example_zh
+        rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
+        rs.last_review, w.meaning, w.example, w.example_zh
     FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
 
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
@@ -97,8 +144,10 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         Some(_) => Some(SrsState {
             reps: r.get(7)?,
             lapses: r.get(8)?,
-            ease: r.get(9)?,
-            interval_days: r.get(10)?,
+            stability: r.get(9)?,
+            difficulty: r.get(10)?,
+            interval_days: r.get(11)?,
+            last_review: r.get(12)?,
         }),
         None => None,
     };
@@ -107,9 +156,9 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         word: r.get(1)?,
         pos: r.get(2)?,
         note: r.get(3)?,
-        meaning: r.get(11)?,
-        example: r.get(12)?,
-        example_zh: r.get(13)?,
+        meaning: r.get(13)?,
+        example: r.get(14)?,
+        example_zh: r.get(15)?,
         audio_file: r.get(4)?,
         created_at: r.get(5)?,
         due_at,
@@ -390,18 +439,22 @@ pub fn save_review(
     conn.execute_batch("BEGIN")?;
     let res = (|| {
         conn.execute(
-            "INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO review_state
+                (word_id, due_at, reps, lapses, stability, difficulty, interval_days, last_review)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(word_id) DO UPDATE SET
                 due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
-                ease = excluded.ease, interval_days = excluded.interval_days",
+                stability = excluded.stability, difficulty = excluded.difficulty,
+                interval_days = excluded.interval_days, last_review = excluded.last_review",
             params![
                 word_id,
                 due_at,
                 state.reps,
                 state.lapses,
-                state.ease,
-                state.interval_days
+                state.stability,
+                state.difficulty,
+                state.interval_days,
+                state.last_review
             ],
         )?;
         conn.execute(
@@ -463,16 +516,20 @@ pub fn import_entries(
             result.added += 1;
             result.added_ids.push(id);
             if let Some(r) = &e.review {
+                let st = r.to_state();
                 conn.execute(
-                    "INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO review_state
+                        (word_id, due_at, reps, lapses, stability, difficulty, interval_days, last_review)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         id,
                         r.due_at,
-                        r.reps.max(0),
-                        r.lapses.max(0),
-                        r.ease.max(1.3),
-                        r.interval_days.max(0)
+                        st.reps,
+                        st.lapses,
+                        st.stability,
+                        st.difficulty,
+                        st.interval_days,
+                        st.last_review
                     ],
                 )?;
                 result.with_progress += 1;
@@ -506,8 +563,10 @@ mod tests {
         SrsState {
             reps: 1,
             lapses: 0,
-            ease: 2.5,
+            stability: interval_days.max(1) as f64,
+            difficulty: 5.0,
             interval_days,
+            last_review: 0,
         }
     }
 
@@ -518,7 +577,37 @@ mod tests {
         let v: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migrates_sm2_progress_to_fsrs() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate_to(&c, 3).unwrap();
+        c.execute_batch(
+            "INSERT INTO words (word, created_at) VALUES ('seen', 1), ('logged', 1), ('fresh', 1);
+             INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
+                VALUES (1, 2000000, 3, 1, 2.5, 20), (2, 900000, 1, 0, 1.3, 0);
+             INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (2, 1, 899400);",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let ws = list_words(&c).unwrap();
+        let get = |w: &str| ws.iter().find(|x| x.word == w).unwrap().clone();
+
+        let seen = get("seen").srs.unwrap();
+        assert_eq!((seen.reps, seen.lapses, seen.interval_days), (3, 1, 20));
+        assert_eq!(seen.stability, 20.0);
+        assert!((seen.difficulty - 5.28).abs() < 0.01);
+        // 没有日志时，上次复习时间按 到期 − 间隔 推算
+        assert_eq!(seen.last_review, 2000000 - 20 * 86400);
+        assert_eq!(get("seen").due_at, Some(2000000));
+
+        let logged = get("logged").srs.unwrap();
+        assert_eq!((logged.stability, logged.difficulty, logged.last_review), (1.0, 10.0, 899400));
+        assert_eq!(get("fresh").srs, None);
+        // ease 列已去掉
+        assert!(c.prepare("SELECT ease FROM review_state").is_err());
     }
 
     #[test]
@@ -769,7 +858,15 @@ mod tests {
                 word: "cat".into(),
                 meaning: "猫".into(),
                 created_at: Some(42),
-                review: Some(ReviewBackup { due_at: 777, reps: 3, lapses: 0, ease: 2.6, interval_days: 8 }),
+                review: Some(ReviewBackup {
+                    due_at: 777,
+                    reps: 3,
+                    stability: Some(8.5),
+                    difficulty: Some(4.0),
+                    interval_days: 8,
+                    last_review: Some(100),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             Entry { word: "dog".into(), ..Default::default() },
@@ -781,7 +878,8 @@ mod tests {
         let cat = get_word(&c, r.added_ids[0]).unwrap().unwrap();
         assert_eq!((cat.word.as_str(), cat.meaning.as_str(), cat.created_at), ("cat", "猫", 42));
         assert_eq!(cat.due_at, Some(777));
-        assert_eq!(cat.srs.unwrap().interval_days, 8);
+        let st = cat.srs.unwrap();
+        assert_eq!((st.interval_days, st.stability, st.difficulty, st.last_review), (8, 8.5, 4.0, 100));
         let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
         assert_eq!((dog.created_at, dog.srs), (1000, None));
         let apple = list_words(&c).unwrap().into_iter().find(|w| w.word == "Apple").unwrap();

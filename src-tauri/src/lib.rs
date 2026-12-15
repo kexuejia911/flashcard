@@ -167,7 +167,7 @@ struct ReviewItem {
 
 impl From<Word> for ReviewItem {
     fn from(word: Word) -> Self {
-        let previews = srs::previews(word.srs.as_ref());
+        let previews = srs::previews(word.srs.as_ref(), db::now_secs());
         ReviewItem { word, previews }
     }
 }
@@ -186,12 +186,13 @@ fn review_queue(
     Ok(words.into_iter().map(ReviewItem::from).collect())
 }
 
-/// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
+/// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天。
 #[tauri::command]
 fn review_stats(state: State<'_, AppState>, utc_offset: i64) -> Result<db::Stats, String> {
     db::stats(&*state.conn()?, db::now_secs(), utc_offset).map_err(|e| e.to_string())
 }
 
+/// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
 #[tauri::command]
 fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<ReviewItem, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
@@ -199,8 +200,8 @@ fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Review
     let w = db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "单词不存在".to_string())?;
-    let (next, due_in) = srs::schedule(w.srs.as_ref(), r);
     let now = db::now_secs();
+    let (next, due_in) = srs::schedule(w.srs.as_ref(), r, now);
     db::save_review(&conn, id, &next, now + due_in, rating, now).map_err(|e| e.to_string())?;
     let updated = db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
