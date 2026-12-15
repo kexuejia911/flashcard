@@ -4,6 +4,7 @@
 //! 词库里没有的词不能添加。`words` 里的 pos / meaning 是用户改过的内容，NULL 表示用词库的；
 //! 例句、例句翻译、备注都是用户自己写的。删单词时这些一起删掉。
 //! 真人发音缓存在 `audio_cache`（按单词一条，删单词时不删），第一次播放时才下载。
+//! 标签存在 `word_tags`（一个词可以有多个），没有单独的标签表：有词用着的标签就存在。
 
 use crate::ecdict;
 use crate::srs::{Phase, SrsState};
@@ -42,6 +43,8 @@ pub struct Word {
     pub suspended: bool,
     /// 用户加了星标
     pub flagged: bool,
+    /// 标签（按名字排序）
+    pub tags: Vec<String>,
 }
 
 /// 卡片类型：一个词按复习方式分成几张卡，各自安排复习。
@@ -130,6 +133,12 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             reviewed_at  INTEGER NOT NULL
         );
         CREATE INDEX idx_review_log_word ON review_log(word_id);
+        CREATE TABLE word_tags (
+            word_id  INTEGER NOT NULL REFERENCES words(id),
+            tag      TEXT    NOT NULL COLLATE NOCASE,
+            PRIMARY KEY (word_id, tag)
+        );
+        CREATE INDEX idx_word_tags_tag ON word_tags(tag);
         PRAGMA user_version = 1;
         COMMIT;",
     )
@@ -189,7 +198,80 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         cards: Vec::new(),
         suspended: r.get(9)?,
         flagged: r.get(10)?,
+        tags: Vec::new(),
     })
+}
+
+/// 读出标签，按单词分组（`word_id` 为 None 时读全部）
+fn load_tags(
+    conn: &Connection,
+    word_id: Option<i64>,
+) -> rusqlite::Result<std::collections::HashMap<i64, Vec<String>>> {
+    let mut stmt = conn.prepare(
+        "SELECT word_id, tag FROM word_tags WHERE ?1 IS NULL OR word_id = ?1
+         ORDER BY word_id, tag COLLATE NOCASE",
+    )?;
+    let rows = stmt.query_map([word_id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+    let mut map: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    for row in rows {
+        let (id, tag) = row?;
+        map.entry(id).or_default().push(tag);
+    }
+    Ok(map)
+}
+
+/// 标签最长多少个字
+pub const TAG_MAX_CHARS: usize = 20;
+
+/// 整理标签名：去掉首尾空格、合并连续空格、去掉分隔符（逗号、分号、顿号，CSV 里用来隔开多个标签），
+/// 太长的截断。整理完是空的返回 None。
+pub fn normalize_tag(tag: &str) -> Option<String> {
+    let cleaned: String = tag
+        .chars()
+        .map(|c| if ",;，；、".contains(c) { ' ' } else { c })
+        .collect();
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = joined.chars().take(TAG_MAX_CHARS).collect();
+    let cut = cut.trim().to_string();
+    (!cut.is_empty()).then_some(cut)
+}
+
+/// 给单词加上标签（已有的不重复加，忽略大小写）
+fn add_tags(conn: &Connection, id: i64, tags: &[String]) -> rusqlite::Result<()> {
+    for t in tags.iter().filter_map(|t| normalize_tag(t)) {
+        conn.execute(
+            "INSERT OR IGNORE INTO word_tags (word_id, tag) VALUES (?1, ?2)",
+            params![id, t],
+        )?;
+    }
+    Ok(())
+}
+
+/// 把单词的标签换成 `tags`（会整理标签名、去重）。返回改完的单词。
+pub fn set_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<Word, WordError> {
+    get_word(conn, id)?.ok_or(WordError::NotFound)?;
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        conn.execute("DELETE FROM word_tags WHERE word_id = ?1", [id])?;
+        add_tags(conn, id, tags)
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e.into());
+        }
+    }
+    get_word(conn, id)?.ok_or(WordError::NotFound)
+}
+
+/// 单词在不在复习范围里：None 全部；Some("") 没有标签的；Some(标签) 有这个标签的（忽略大小写）
+pub fn in_scope(w: &Word, scope: Option<&str>) -> bool {
+    match scope {
+        None => true,
+        Some("") => w.tags.is_empty(),
+        Some(t) => w.tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()),
+    }
 }
 
 /// 读出卡片状态，按单词分组（`word_id` 为 None 时读全部）
@@ -262,8 +344,10 @@ pub fn list_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
     ))?;
     let mut words: Vec<Word> = stmt.query_map([], row_to_word)?.collect::<Result<_, _>>()?;
     let mut cards = load_cards(conn, None)?;
+    let mut tags = load_tags(conn, None)?;
     for w in &mut words {
         w.cards = cards.remove(&w.id).unwrap_or_default();
+        w.tags = tags.remove(&w.id).unwrap_or_default();
     }
     Ok(words)
 }
@@ -275,6 +359,7 @@ pub fn get_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
     Ok(match w {
         Some(mut w) => {
             w.cards = load_cards(conn, Some(id))?.remove(&id).unwrap_or_default();
+            w.tags = load_tags(conn, Some(id))?.remove(&id).unwrap_or_default();
             Some(w)
         }
         None => None,
@@ -540,6 +625,7 @@ pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>>
         let res = (|| {
             conn.execute("DELETE FROM review_log WHERE word_id = ?1", [id])?;
             conn.execute("DELETE FROM review_state WHERE word_id = ?1", [id])?;
+            conn.execute("DELETE FROM word_tags WHERE word_id = ?1", [id])?;
             conn.execute("DELETE FROM words WHERE id = ?1", [id])
         })();
         match res {
@@ -574,9 +660,11 @@ pub fn review_queue(
     until: i64,
     new_limit: Option<i64>,
     kinds: &[u8],
+    scope: Option<&str>,
 ) -> rusqlite::Result<Vec<QueueItem>> {
     let mut words = list_words(conn)?;
-    words.retain(|w| !w.suspended);
+    // 每日新卡上限是所有范围共用的（new_learned_since 不看范围）
+    words.retain(|w| !w.suspended && in_scope(w, scope));
     words.sort_by_key(|w| (w.created_at, w.id));
     let reviewed_today: std::collections::HashSet<i64> = {
         let mut stmt =
@@ -894,11 +982,13 @@ pub struct ImportResult {
     pub not_found: Vec<String>,
 }
 
-/// 批量导入。已存在的单词（不区分大小写）跳过，不覆盖；词库里没有的词也跳过；整批在一个事务里。
+/// 批量导入。已存在的单词（不区分大小写）跳过，不覆盖内容和进度，只补上标签；词库里没有的词也跳过；
+/// 整批在一个事务里。`tag` 是导入时给这一批单词统一加的标签（已存在的也加）。
 pub fn import_entries(
     conn: &Connection,
     entries: &[crate::transfer::Entry],
     now: i64,
+    tag: Option<&str>,
 ) -> rusqlite::Result<ImportResult> {
     let mut result = ImportResult::default();
     conn.execute_batch("BEGIN")?;
@@ -919,11 +1009,20 @@ pub fn import_entries(
                     e.flagged
                 ],
             )?;
+            let mut tags = e.tags.clone();
+            tags.extend(tag.map(str::to_string));
             if inserted == 0 {
+                let id: i64 = conn.query_row(
+                    "SELECT id FROM words WHERE word = ?1",
+                    [e.word.trim()],
+                    |r| r.get(0),
+                )?;
+                add_tags(conn, id, &tags)?;
                 result.skipped += 1;
                 continue;
             }
             let id = conn.last_insert_rowid();
+            add_tags(conn, id, &tags)?;
             // 文件里空着的词性 / 释义用词库的；和词库不一样的才算用户改过的
             let or_base = |v: &str, auto: &str| {
                 if v.trim().is_empty() {
@@ -1249,7 +1348,7 @@ mod tests {
             .unwrap();
         assert_eq!(logs, 1, "复习记录保留");
         // 变回新词，会出现在复习队列的新词里
-        let q = review_queue(&c, 200, 0, None, &[0]).unwrap();
+        let q = review_queue(&c, 200, 0, None, &[0], None).unwrap();
         assert_eq!(q.iter().map(|x| x.word.id).collect::<Vec<_>>(), vec![w.id]);
 
         assert_eq!(reset_progress(&c, 9999), Err(WordError::NotFound));
@@ -1319,13 +1418,16 @@ mod tests {
         save_review(&c, due_b.id, 0, &state(1), 200, 3, 0).unwrap();
         save_review(&c, due_a.id, 0, &state(1), 100, 3, 0).unwrap();
 
-        let q: Vec<String> = review_queue(&c, 200, 500, None, &[0])
+        let q: Vec<String> = review_queue(&c, 200, 500, None, &[0], None)
             .unwrap()
             .into_iter()
             .map(|i| i.word.word)
             .collect();
         assert_eq!(q, vec!["dueA", "dueB", "new1"]);
-        assert_eq!(review_queue(&c, 200, 1000, None, &[0]).unwrap().len(), 4);
+        assert_eq!(
+            review_queue(&c, 200, 1000, None, &[0], None).unwrap().len(),
+            4
+        );
     }
 
     fn names(items: Vec<QueueItem>) -> Vec<String> {
@@ -1384,37 +1486,37 @@ mod tests {
         let both = [0, 1];
         // 都没学过：每个词先出第一种卡
         assert_eq!(
-            items(review_queue(&c, 200, 500, None, &both).unwrap()),
+            items(review_queue(&c, 200, 500, None, &both, None).unwrap()),
             vec![item("a", 0), item("b", 0)]
         );
         // 只选了「看中文想英文」：新卡就是这种
         assert_eq!(
-            items(review_queue(&c, 200, 500, None, &[1]).unwrap()),
+            items(review_queue(&c, 200, 500, None, &[1], None).unwrap()),
             vec![item("a", 1), item("b", 1)]
         );
 
         // 今天学了 a 的第 0 张（还在学习步骤）：a 只出这张，不出第 1 张新卡
         save_review(&c, a.id, 0, &state(0), 1600, 3, 1000).unwrap();
         assert_eq!(
-            items(review_queue(&c, 1000, 5000, None, &both).unwrap()),
+            items(review_queue(&c, 1000, 5000, None, &both, None).unwrap()),
             vec![item("a", 0), item("b", 0)]
         );
         // 第二天：第 0 张已毕业、还没到期，a 出第 1 张新卡
         save_review(&c, a.id, 0, &state(5), 9 * DAY, 3, 1100).unwrap();
         assert_eq!(
-            items(review_queue(&c, DAY, 2 * DAY, None, &both).unwrap()),
+            items(review_queue(&c, DAY, 2 * DAY, None, &both, None).unwrap()),
             vec![item("a", 1), item("b", 0)]
         );
         // 两张都在复习阶段、都到期：只出最早到期的一张
         save_review(&c, a.id, 1, &state(3), 8 * DAY, 3, DAY + 10).unwrap();
         assert_eq!(
-            items(review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both).unwrap()),
+            items(review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both, None).unwrap()),
             vec![item("a", 1)]
         );
         // 今天已经复习过 a 的某张卡：其他到期的复习卡留到以后
         save_review(&c, a.id, 1, &state(4), 14 * DAY, 3, 10 * DAY + 5).unwrap();
         assert!(
-            review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both)
+            review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both, None)
                 .unwrap()
                 .is_empty()
         );
@@ -1431,7 +1533,7 @@ mod tests {
         save_review(&c, a.id, 1, &state(0), DAY + 700, 3, DAY + 100).unwrap();
         assert_eq!(new_learned_since(&c, DAY).unwrap(), 1);
         assert_eq!(
-            items(review_queue(&c, DAY, 2 * DAY, Some(2), &[0, 1]).unwrap()),
+            items(review_queue(&c, DAY, 2 * DAY, Some(2), &[0, 1], None).unwrap()),
             vec![item("a", 1), item("b", 0)]
         );
     }
@@ -1476,13 +1578,70 @@ mod tests {
     }
 
     #[test]
+    fn tags_are_normalized_and_scope_the_queue() {
+        let c = mem();
+        let a = add_word(&c, "apple", "", "").unwrap();
+        let b = add_word(&c, "banana", "", "").unwrap();
+        add_word(&c, "cat", "", "").unwrap();
+        let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let a = set_tags(&c, a.id, &tags(&["  水果 ", "四级", "水果", "", "CET4"])).unwrap();
+        assert_eq!(a.tags, vec!["CET4", "四级", "水果"]);
+        set_tags(&c, b.id, &tags(&["水果"])).unwrap();
+        assert_eq!(normalize_tag("a,b；c"), Some("a b c".into()));
+        assert_eq!(normalize_tag(" ，"), None);
+        assert_eq!(
+            normalize_tag(&"长".repeat(30)).unwrap().chars().count(),
+            TAG_MAX_CHARS
+        );
+
+        let q = |scope| names(review_queue(&c, 200, 500, None, &[0], scope).unwrap());
+        assert_eq!(q(None), vec!["apple", "banana", "cat"]);
+        assert_eq!(q(Some("水果")), vec!["apple", "banana"]);
+        assert_eq!(q(Some("cet4")), vec!["apple"], "忽略大小写");
+        assert_eq!(q(Some("")), vec!["cat"], "没有标签的");
+        assert!(q(Some("没有这个")).is_empty());
+
+        // 清空标签；删单词时标签一起删
+        assert!(set_tags(&c, b.id, &[]).unwrap().tags.is_empty());
+        delete_word(&c, a.id).unwrap();
+        let left: i64 = c
+            .query_row("SELECT COUNT(*) FROM word_tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn import_adds_tags_to_new_and_existing_words() {
+        let c = mem();
+        let cat = add_word(&c, "cat", "", "").unwrap();
+        let entries = vec![
+            crate::transfer::Entry {
+                word: "CAT".into(),
+                tags: vec!["动物".into()],
+                ..Default::default()
+            },
+            crate::transfer::Entry {
+                word: "dog".into(),
+                tags: vec!["动物".into(), "宠物".into()],
+                ..Default::default()
+            },
+        ];
+        let r = import_entries(&c, &entries, 1000, Some("第一课")).unwrap();
+        assert_eq!((r.added, r.skipped), (1, 1));
+        let cat = get_word(&c, cat.id).unwrap().unwrap();
+        assert_eq!(cat.tags, vec!["动物", "第一课"]);
+        let dog = get_word(&c, r.added_ids[0]).unwrap().unwrap();
+        assert_eq!(dog.tags, vec!["动物", "宠物", "第一课"]);
+    }
+
+    #[test]
     fn suspended_words_leave_queue_and_stats() {
         let c = mem();
         let a = add_word(&c, "a", "", "").unwrap();
         let b = add_word(&c, "b", "", "").unwrap();
         save_review(&c, b.id, 0, &state(1), 500, 3, 100).unwrap();
         assert_eq!(
-            names(review_queue(&c, 200, 1000, None, &[0]).unwrap()),
+            names(review_queue(&c, 200, 1000, None, &[0], None).unwrap()),
             vec!["b", "a"]
         );
 
@@ -1490,7 +1649,11 @@ mod tests {
         let a2 = set_flags(&c, a.id, Some(true), None).unwrap();
         assert!(a2.suspended && !a2.flagged);
         set_flags(&c, b.id, Some(true), Some(true)).unwrap();
-        assert!(review_queue(&c, 200, 1000, None, &[0]).unwrap().is_empty());
+        assert!(
+            review_queue(&c, 200, 1000, None, &[0], None)
+                .unwrap()
+                .is_empty()
+        );
         let s = stats(&c, 1000, 0, &[0]).unwrap();
         assert_eq!((s.total, s.suspended, s.new_words, s.young), (2, 2, 0, 0));
         assert_eq!(s.forecast.iter().sum::<i64>(), 0);
@@ -1501,7 +1664,7 @@ mod tests {
         let b3 = set_flags(&c, b.id, Some(false), None).unwrap();
         assert_eq!(card0(&b3).1, Some(state(1)));
         assert_eq!(
-            names(review_queue(&c, 200, 1000, None, &[0]).unwrap()),
+            names(review_queue(&c, 200, 1000, None, &[0], None).unwrap()),
             vec!["b"]
         );
         assert!(set_flags(&c, 999, Some(true), None).is_err());
@@ -1515,28 +1678,28 @@ mod tests {
         }
         // 上限 2：只放前两个新词
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0], None).unwrap()),
             vec!["a", "b"]
         );
         // 今天学了 a（a 变成 10 分钟后到期的复习词），新词名额还剩 1
         save_review(&c, 1, 0, &state(0), 1600, 1, 1000).unwrap();
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0], None).unwrap()),
             vec!["a", "b"]
         );
         // 昨天学的不占今天的名额
         save_review(&c, 2, 0, &state(1), 9999, 3, 500).unwrap();
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0], None).unwrap()),
             vec!["a", "c"]
         );
         // 上限 0：不出新词；不限：全部新词
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(0), &[0]).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(0), &[0], None).unwrap()),
             vec!["a"]
         );
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, None, &[0]).unwrap()),
+            names(review_queue(&c, 1000, 5000, None, &[0], None).unwrap()),
             vec!["a", "c", "d"]
         );
     }
@@ -1613,7 +1776,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let r = import_entries(&c, &entries, 1000).unwrap();
+        let r = import_entries(&c, &entries, 1000, None).unwrap();
         assert_eq!(
             (r.added, r.not_found.clone()),
             (2, vec!["caat".to_string()])
@@ -1664,7 +1827,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let r = import_entries(&c, &entries, 1000).unwrap();
+        let r = import_entries(&c, &entries, 1000, None).unwrap();
         assert_eq!((r.added, r.skipped, r.with_progress), (2, 1, 1));
         assert_eq!(r.added_ids.len(), 2);
 

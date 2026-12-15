@@ -3,19 +3,24 @@ import {
   CardKind,
   MeaningLang,
   QueueItem,
+  ReviewScope,
   Stats,
   Word,
+  allTags,
   cardKindLabel,
   cardOf,
   endOfToday,
   getAutoPlay,
   getNewLimit,
+  getReviewScope,
   isLeech,
   lapses,
+  listWords,
   playWord,
   reviewQueue,
   reviewStats,
   reviewWord,
+  setReviewScope,
   setWordFlags,
   shownMeaning,
   speak,
@@ -60,11 +65,56 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   const [history, setHistory] = useState<Rated[]>([]);
   const [meaningLang, setMeaningLang] = useMeaningLang();
 
-  useEffect(() => {
+  // 复习范围（按标签）。标签列表只在打开复习页时取一次
+  const [scope, setScope] = useState<ReviewScope>(getReviewScope);
+  const [tags, setTags] = useState<{ name: string; count: number }[]>([]);
+
+  const load = () =>
     reviewQueue()
       .then(setQueue)
       .catch((e) => setError(trError(e)));
+
+  useEffect(() => {
+    load();
+    listWords().then((ws) => {
+      const all = allTags(ws);
+      setTags(all);
+      // 选的标签已经没有单词用了：退回全部
+      const s = getReviewScope();
+      if (s && !all.some((x) => x.name.toLowerCase() === s.toLowerCase())) chooseScope(null);
+    }, () => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** 换复习范围：重新取队列；撤销记录清掉（撤销的卡可能不在新范围里） */
+  function chooseScope(s: ReviewScope) {
+    setReviewScope(s);
+    setScope(s);
+    setQueue(null);
+    setHistory([]);
+    setStats(null);
+    nextTurn();
+    load();
+    onChanged();
+  }
+
+  const scopeName = (s: ReviewScope) => (s === null ? t("全部", "All") : s === "" ? t("无标签的单词", "Untagged words") : s);
+  const scopePicker = tags.length > 0 && (
+    <select
+      className={scope === null ? "scope-select" : "scope-select active"}
+      value={scope === null ? "\u0000all" : scope}
+      onChange={(e) => chooseScope(e.target.value === "\u0000all" ? null : e.target.value)}
+      title={t("复习范围：只复习某个标签的单词", "Review scope: only words with a tag")}
+    >
+      <option value={"\u0000all"}>{t("复习全部单词", "All words")}</option>
+      {tags.map((x) => (
+        <option key={x.name} value={x.name}>
+          {x.name}（{x.count}）
+        </option>
+      ))}
+      <option value="">{t("无标签的单词", "Untagged words")}</option>
+    </select>
+  );
 
   const current = queue?.[0] ?? null;
 
@@ -243,6 +293,34 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     return <p className="empty">{error ?? t("加载中…", "Loading…")}</p>;
   }
 
+  if (!current && scope !== null) {
+    // 只复习某个标签时，统计是全部单词的，不显示名额等提示
+    return (
+      <div className="review-done">
+        {doneCount > 0 && <div className="big">🎉</div>}
+        <p>
+          {doneCount > 0
+            ? t(
+                `「${scopeName(scope)}」今天的复习完成了，共复习 ${doneCount} 张卡片。`,
+                `"${scopeName(scope)}" is done for today! You reviewed ${plural(doneCount, "card")}.`,
+              )
+            : t(`「${scopeName(scope)}」今天没有要复习的了。`, `Nothing left to review in "${scopeName(scope)}" today.`)}
+        </p>
+        <div className="done-actions">
+          {scopePicker}
+          <button className="ghost" onClick={() => chooseScope(null)}>
+            {t("复习全部单词", "Review all words")}
+          </button>
+          {history.length > 0 && (
+            <button className="ghost" disabled={busy} onClick={undo}>
+              {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (!current) {
     const waiting = stats?.newWords ?? 0;
     return (
@@ -298,11 +376,14 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
             )}
           </p>
         )}
-        {history.length > 0 && (
-          <button className="ghost" disabled={busy} onClick={undo}>
-            {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
-          </button>
-        )}
+        <div className="done-actions">
+          {scopePicker}
+          {history.length > 0 && (
+            <button className="ghost" disabled={busy} onClick={undo}>
+              {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -324,8 +405,11 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   return (
     <div className="review">
       <div className="review-bar">
-        <span>
-          {t("剩余", "Left")} <b>{queue.length}</b> · {t("已完成", "Done")} <b>{doneCount}</b>
+        <span className="review-progress">
+          {scopePicker}
+          <span>
+            {t("剩余", "Left")} <b>{queue.length}</b> · {t("已完成", "Done")} <b>{doneCount}</b>
+          </span>
         </span>
         <div className="review-tools">
           <button

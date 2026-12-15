@@ -1,10 +1,14 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
+  ReviewScope,
+  TAG_MAX_CHARS,
   Word,
   WordFields,
   addWord,
+  allTags,
   deleteWord,
   formatDue,
+  hasTag,
   isDueToday,
   isLeech,
   lapses,
@@ -15,6 +19,7 @@ import {
   resetProgress,
   resetWordContent,
   setWordFlags,
+  setWordTags,
   shownMeaning,
   speak,
   updateWord,
@@ -30,6 +35,8 @@ type Filter = "all" | "due" | "new" | "learning" | "young" | "mastered" | "flagg
 type Sort = "added-desc" | "added-asc" | "due" | "alpha";
 
 const FILTER_KEY = "words.filter";
+/** 按标签筛选：null 全部；"" 无标签；否则是某个标签（存 JSON） */
+const TAG_KEY = "words.tag";
 const SORT_KEY = "words.sort";
 
 // 状态几类不含已暂停的（和统计页一致），已暂停单独一类
@@ -116,6 +123,14 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     const s = localStorage.getItem(SORT_KEY);
     return s && s in SORTS ? (s as Sort) : "added-desc";
   });
+  const [tagFilter, setTagFilter] = useState<ReviewScope>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(TAG_KEY) ?? "null");
+      return typeof v === "string" ? v : null;
+    } catch {
+      return null;
+    }
+  });
   const [meaningLang] = useMeaningLang();
   const wordInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -199,8 +214,10 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     }
   }
 
-  async function onSave(id: number, fields: WordFields) {
-    const updated = await updateWord(id, fields); // 出错时抛给编辑框显示
+  async function onSave(id: number, fields: WordFields, tags: string[] | null) {
+    // 出错时抛给编辑框显示
+    let updated = await updateWord(id, fields);
+    if (tags) updated = await setWordTags(id, tags);
     replace(updated);
     setEditingId(null);
     setMessage({
@@ -235,15 +252,25 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     localStorage.setItem(FILTER_KEY, f);
   }
 
+  function chooseTag(tag: ReviewScope) {
+    setTagFilter(tag);
+    localStorage.setItem(TAG_KEY, JSON.stringify(tag));
+  }
+
   function chooseSort(s: Sort) {
     setSort(s);
     localStorage.setItem(SORT_KEY, s);
   }
 
-  const counts = Object.fromEntries(FILTERS.map((f) => [f.key, words.filter(f.test).length])) as Record<Filter, number>;
+  const tags = allTags(words);
+  // 选的标签已经没有单词用了，就当全部
+  const tag = tagFilter && !tags.some((x) => x.name.toLowerCase() === tagFilter.toLowerCase()) ? null : tagFilter;
+  const tagged = words.filter((w) => tag === null || (tag === "" ? w.tags.length === 0 : hasTag(w, tag)));
+  const counts = Object.fromEntries(FILTERS.map((f) => [f.key, tagged.filter(f.test).length])) as Record<Filter, number>;
   const activeFilter = FILTERS.find((f) => f.key === filter) ?? FILTERS[0];
-  const shown = words.filter((w) => activeFilter.test(w) && matchesQuery(w, query)).sort(SORTS[sort].compare);
-  const narrowed = query.trim() !== "" || filter !== "all";
+  const shown = tagged.filter((w) => activeFilter.test(w) && matchesQuery(w, query)).sort(SORTS[sort].compare);
+  const narrowed = query.trim() !== "" || filter !== "all" || tag !== null;
+  const emptyText = emptyMessage(tag, filter === "all" ? null : activeFilter.label(), query.trim());
 
   return (
     <>
@@ -308,6 +335,22 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
               </button>
             ))}
           </div>
+          {tags.length > 0 && (
+            <select
+              className={tag === null ? undefined : "active"}
+              value={tag === null ? "\u0000all" : tag}
+              onChange={(e) => chooseTag(e.target.value === "\u0000all" ? null : e.target.value)}
+              title={t("按标签筛选", "Filter by tag")}
+            >
+              <option value={"\u0000all"}>{t("全部标签", "All tags")}</option>
+              {tags.map((x) => (
+                <option key={x.name} value={x.name}>
+                  {x.name}（{x.count}）
+                </option>
+              ))}
+              <option value="">{t("无标签", "Untagged")}</option>
+            </select>
+          )}
           <select value={sort} onChange={(e) => chooseSort(e.target.value as Sort)} title={t("排序", "Sort")}>
             {(Object.keys(SORTS) as Sort[]).map((k) => (
               <option key={k} value={k}>
@@ -327,12 +370,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
         </p>
       ) : shown.length === 0 ? (
         <p className="empty">
-          {query.trim()
-            ? t(
-                `「${activeFilter.label()}」里没有找到包含「${query.trim()}」的单词。`,
-                `No words in "${activeFilter.label()}" match "${query.trim()}".`,
-              )
-            : t(`「${activeFilter.label()}」里没有单词。`, `No words in "${activeFilter.label()}".`)}
+          {emptyText}
         </p>
       ) : (
         <ul className="word-list">
@@ -341,7 +379,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
               <EditRow
                 key={w.id}
                 word={w}
-                onSave={(fields) => onSave(w.id, fields)}
+                allTags={tags.map((x) => x.name)}
+                onSave={(fields, newTags) => onSave(w.id, fields, newTags)}
                 onReset={() => onReset(w.id)}
                 onResetProgress={() => onResetProgress(w.id)}
                 onCancel={() => setEditingId(null)}
@@ -407,6 +446,20 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                       {w.note}
                     </div>
                   )}
+                  {w.tags.length > 0 && (
+                    <div className="word-tags">
+                      {w.tags.map((x) => (
+                        <button
+                          key={x}
+                          className="tag-chip"
+                          title={t(`只看「${x}」`, `Show only "${x}"`)}
+                          onClick={() => chooseTag(x)}
+                        >
+                          {x}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="actions">
                   <button className="ghost" onClick={() => setEditingId(w.id)}>
@@ -449,13 +502,16 @@ const rows = (text: string) =>
 /** 行内编辑：Ctrl+回车 保存，Esc 取消 */
 function EditRow({
   word: w,
+  allTags,
   onSave,
   onReset,
   onResetProgress,
   onCancel,
 }: {
   word: Word;
-  onSave: (fields: WordFields) => Promise<void>;
+  allTags: string[];
+  /** `tags` 为 null 表示标签没改 */
+  onSave: (fields: WordFields, tags: string[] | null) => Promise<void>;
   onReset: () => Promise<void>;
   onResetProgress: () => Promise<void>;
   onCancel: () => void;
@@ -469,6 +525,9 @@ function EditRow({
     example: w.example,
     exampleZh: w.exampleZh,
   });
+  const [tags, setTags] = useState<string[]>(w.tags);
+  // 标签输入框里还没按回车的字，保存时也算上
+  const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 重置进度要点两次（第一次变成「确认重置」）
@@ -481,8 +540,10 @@ function EditRow({
     if (!f.word.trim() || saving) return;
     setSaving(true);
     setError(null);
+    const finalTags = addTag(tags, tagDraft);
+    const changed = finalTags.join("\n") !== w.tags.join("\n");
     try {
-      await onSave(f);
+      await onSave(f, changed ? finalTags : null);
     } catch (err) {
       setError(trError(err));
       setSaving(false);
@@ -593,6 +654,10 @@ function EditRow({
           {t("备注", "Note")}
           <input value={f.note} onChange={set("note")} />
         </label>
+        <div className="field">
+          <span>{t("标签", "Tags")}</span>
+          <TagEditor tags={tags} draft={tagDraft} options={allTags} onChange={setTags} onDraft={setTagDraft} />
+        </div>
         <p className="edit-hint">
           {t(
             "Ctrl+回车 保存 · Esc 取消 · 改了单词拼写时，没改过的词性和释义会换成新单词的",
@@ -637,4 +702,100 @@ function PosPicker({ value, onChange }: { value: string; onChange: (pos: string)
       ))}
     </div>
   );
+}
+
+/** 把输入的标签加进列表：去掉首尾空格和分隔符，已有的（忽略大小写）不重复加 */
+function addTag(tags: string[], input: string): string[] {
+  const parts = input
+    .split(/[,;，；、]/)
+    .map((x) => x.trim().replace(/\s+/g, " ").slice(0, TAG_MAX_CHARS).trim())
+    .filter(Boolean);
+  const out = [...tags];
+  for (const p of parts) if (!out.some((x) => x.toLowerCase() === p.toLowerCase())) out.push(p);
+  return out;
+}
+
+/** 标签编辑：已有的标签带 ×，输入框回车或逗号添加，退格删最后一个；可以从已有标签里选 */
+function TagEditor({
+  tags,
+  draft,
+  options,
+  onChange,
+  onDraft,
+}: {
+  tags: string[];
+  draft: string;
+  options: string[];
+  onChange: (tags: string[]) => void;
+  onDraft: (draft: string) => void;
+}) {
+  const commit = () => {
+    if (!draft.trim()) return;
+    onChange(addTag(tags, draft));
+    onDraft("");
+  };
+  const unused = options.filter((o) => !tags.some((x) => x.toLowerCase() === o.toLowerCase()));
+  return (
+    <div className="tag-editor">
+      {tags.map((x) => (
+        <span key={x} className="tag-chip">
+          {x}
+          <button
+            type="button"
+            title={t("去掉这个标签", "Remove tag")}
+            onClick={() => onChange(tags.filter((y) => y !== x))}
+          >
+            ×
+          </button>
+        </span>
+      ))}
+      <input
+        value={draft}
+        list="tag-options"
+        maxLength={TAG_MAX_CHARS * 2}
+        placeholder={tags.length ? t("再加一个…", "Add another…") : t("输入标签，回车添加", "Type a tag, press Enter")}
+        onChange={(e) => {
+          const v = e.target.value;
+          // 输入了逗号就当作添加
+          if (/[,，;；、]$/.test(v)) {
+            onChange(addTag(tags, v));
+            onDraft("");
+          } else onDraft(v);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.ctrlKey && draft.trim()) {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Backspace" && !draft && tags.length) {
+            onChange(tags.slice(0, -1));
+          }
+        }}
+        onBlur={commit}
+      />
+      <datalist id="tag-options">
+        {unused.map((o) => (
+          <option key={o} value={o} />
+        ))}
+      </datalist>
+    </div>
+  );
+}
+
+/** 筛选后没有单词时的提示，例如「没有带「水果」标签、「已掌握」的单词。」 */
+function emptyMessage(tag: string | null, status: string | null, query: string): string {
+  const zhParts = [
+    tag === null ? "" : tag === "" ? "无标签" : `带「${tag}」标签`,
+    status === null ? "" : `「${status}」`,
+  ].filter(Boolean);
+  const range = zhParts.length ? `${zhParts.join("、")}的单词` : "";
+  const en =
+    "No words" +
+    (status === null ? "" : ` in "${status}"`) +
+    (tag === null ? "" : tag === "" ? " without tags" : ` tagged "${tag}"`);
+  if (query)
+    return t(
+      range ? `${range}里没有找到包含「${query}」的。` : `没有找到包含「${query}」的单词。`,
+      `${en} match "${query}".`,
+    );
+  return t(`没有${range || "单词"}。`, `${en}.`);
 }

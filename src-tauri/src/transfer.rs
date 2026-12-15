@@ -30,6 +30,7 @@ pub struct Entry {
     pub cards: Vec<ReviewBackup>,
     pub suspended: bool,
     pub flagged: bool,
+    pub tags: Vec<String>,
 }
 
 /// 一张卡的复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）。
@@ -104,6 +105,7 @@ impl From<&Word> for Entry {
                 .collect(),
             suspended: w.suspended,
             flagged: w.flagged,
+            tags: w.tags.clone(),
         }
     }
 }
@@ -139,7 +141,7 @@ pub fn parse_json(text: &str) -> Result<Vec<Entry>, String> {
 
 // ---------- CSV ----------
 
-const CSV_HEADERS: [&str; 7] = [
+const CSV_HEADERS: [&str; 8] = [
     "单词",
     "词性",
     "中文释义",
@@ -147,7 +149,19 @@ const CSV_HEADERS: [&str; 7] = [
     "英文例句",
     "例句翻译",
     "备注",
+    "标签",
 ];
+
+/// 表格里一格写多个标签时用的分隔符
+const TAG_SEPARATORS: [char; 5] = [',', ';', '，', '；', '、'];
+
+/// 把一格里的多个标签拆开（逗号、分号、顿号都行）
+pub fn split_tags(cell: &str) -> Vec<String> {
+    cell.split(TAG_SEPARATORS)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
 
 pub fn to_csv(words: &[Word]) -> Vec<u8> {
     let mut out = "\u{feff}".as_bytes().to_vec(); // BOM，让 Excel 认出 UTF-8
@@ -165,6 +179,7 @@ pub fn to_csv(words: &[Word]) -> Vec<u8> {
                 &word.example,
                 &word.example_zh,
                 &word.note,
+                &word.tags.join("; "),
             ])
             .expect("写内存不会失败");
         }
@@ -191,6 +206,7 @@ enum Col {
     Example,
     ExampleZh,
     Note,
+    Tags,
 }
 
 fn header_col(name: &str) -> Option<Col> {
@@ -203,6 +219,7 @@ fn header_col(name: &str) -> Option<Col> {
         "example" | "例句" | "英文例句" => Col::Example,
         "examplezh" | "例句翻译" | "例句中文" => Col::ExampleZh,
         "note" | "notes" | "备注" => Col::Note,
+        "tag" | "tags" | "标签" | "单词本" | "分组" => Col::Tags,
         _ => return None,
     })
 }
@@ -248,6 +265,10 @@ pub fn parse_csv(text: &str) -> Result<Vec<Entry>, String> {
             let mut e = Entry::default();
             for (cell, col) in row.iter().zip(cols.iter()) {
                 let Some(col) = col else { continue };
+                if let Col::Tags = col {
+                    e.tags = split_tags(cell);
+                    continue;
+                }
                 let field = match col {
                     Col::Word => &mut e.word,
                     Col::Pos => &mut e.pos,
@@ -256,6 +277,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<Entry>, String> {
                     Col::Example => &mut e.example,
                     Col::ExampleZh => &mut e.example_zh,
                     Col::Note => &mut e.note,
+                    Col::Tags => unreachable!(),
                 };
                 *field = cell.clone();
             }
@@ -323,6 +345,7 @@ mod tests {
             },
             suspended: reviewed,
             flagged: !reviewed,
+            tags: vec!["四级".into(), "水果".into()],
         }
     }
 
@@ -372,6 +395,20 @@ mod tests {
         assert_eq!(e.meaning_en, "n. a red fruit");
         assert_eq!(e.example, "He said \"apple\".");
         assert_eq!(e.note, "备注, 带逗号");
+        assert_eq!(e.tags, vec!["四级", "水果"]);
+    }
+
+    #[test]
+    fn csv_tags_column_splits_on_separators() {
+        let entries = parse_csv(
+            "单词,标签
+cat,\"动物, 宠物；第一课\"
+dog,
+",
+        )
+        .unwrap();
+        assert_eq!(entries[0].tags, vec!["动物", "宠物", "第一课"]);
+        assert!(entries[1].tags.is_empty());
     }
 
     #[test]

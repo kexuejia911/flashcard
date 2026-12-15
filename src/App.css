@@ -1189,7 +1189,8 @@ button.small {
   color: #4f6bed;
 }
 
-.filter-bar select {
+.filter-bar select,
+.scope-select {
   font: inherit;
   font-size: 13px;
   padding: 4px 8px;
@@ -1197,6 +1198,89 @@ button.small {
   border-radius: 8px;
   background: #fff;
   color: #1f2328;
+  max-width: 200px;
+}
+
+/* 选了某个标签时高亮，提醒现在只看 / 只复习一部分 */
+.filter-bar select.active,
+.scope-select.active {
+  border-color: #4f6bed;
+  background: #eef1fe;
+  color: #3f58d6;
+}
+
+/* ---------- 标签 ---------- */
+
+.word-tags {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid #dbe1fb;
+  background: #f5f7ff;
+  color: #3f58d6;
+}
+
+button.tag-chip:hover {
+  background: #e4e9fd;
+}
+
+.tag-chip button {
+  border: none;
+  background: none;
+  padding: 0 0 0 2px;
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.tag-chip button:hover {
+  color: #d13438;
+}
+
+.tag-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  line-height: normal;
+}
+
+.tag-editor input {
+  flex: 1;
+  min-width: 140px;
+  padding: 5px 8px;
+}
+
+.import-tag {
+  width: 220px;
+}
+
+/* 复习页左上：范围选择 + 剩余 / 已完成 */
+.review-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.done-actions {
+  margin-top: 16px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 /* ---------- 星标 / 暂停 / 顽固词 ---------- */

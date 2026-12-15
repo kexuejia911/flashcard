@@ -97,7 +97,7 @@ fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// 复习队列。`cards` 是设置里选的复习方式（卡片类型）。
+/// 复习队列。`cards` 是设置里选的复习方式（卡片类型）；`scope` 是复习范围：不传是全部，空字符串是没有标签的，否则是某个标签。
 #[tauri::command]
 fn review_queue(
     state: State<'_, AppState>,
@@ -105,8 +105,17 @@ fn review_queue(
     until: i64,
     new_limit: Option<i64>,
     cards: Vec<u8>,
+    scope: Option<String>,
 ) -> Result<Vec<QueueItem>, String> {
-    db::review_queue(&*state.conn()?, since, until, new_limit, &cards).map_err(|e| e.to_string())
+    db::review_queue(
+        &*state.conn()?,
+        since,
+        until,
+        new_limit,
+        &cards,
+        scope.as_deref(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天；`cards` 同上。
@@ -175,6 +184,12 @@ fn set_word_flags(
     db::set_flags(&*state.conn()?, id, suspended, flagged).map_err(|e| e.to_string())
 }
 
+/// 把单词的标签换成 `tags`
+#[tauri::command]
+fn set_word_tags(state: State<'_, AppState>, id: i64, tags: Vec<String>) -> Result<Word, String> {
+    db::set_tags(&*state.conn()?, id, &tags).map_err(|e| e.to_string())
+}
+
 fn is_ext(path: &str, ext: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -196,7 +211,11 @@ fn export_words(state: State<'_, AppState>, path: String) -> Result<usize, Strin
 
 /// 从文件导入单词：.json 是备份文件，其他（.csv / .txt）按表格解析。已存在的单词跳过。
 #[tauri::command]
-fn import_words(state: State<'_, AppState>, path: String) -> Result<db::ImportResult, String> {
+fn import_words(
+    state: State<'_, AppState>,
+    path: String,
+    tag: Option<String>,
+) -> Result<db::ImportResult, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
     let text = transfer::decode_text(&bytes);
     let entries = if is_ext(&path, "json") {
@@ -207,7 +226,9 @@ fn import_words(state: State<'_, AppState>, path: String) -> Result<db::ImportRe
     if entries.is_empty() {
         return Err("文件里没有找到单词".into());
     }
-    db::import_entries(&*state.conn()?, &entries, db::now_secs()).map_err(|e| e.to_string())
+    let tag = tag.as_deref().and_then(db::normalize_tag);
+    db::import_entries(&*state.conn()?, &entries, db::now_secs(), tag.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -251,6 +272,7 @@ pub fn run() {
             review_word,
             undo_review,
             set_word_flags,
+            set_word_tags,
             reset_progress,
             review_stats,
             export_words,

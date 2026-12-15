@@ -29,6 +29,8 @@ export interface Word {
   flagged: boolean;
   /** 词性 / 中文释义 / 英文释义是自己改过的（不是词库原样） */
   customized: boolean;
+  /** 标签（按名字排序） */
+  tags: string[];
 }
 
 /** 卡片类型（复习方式）：0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写 */
@@ -139,6 +141,7 @@ export async function reviewQueue(): Promise<QueueItem[]> {
     until: endOfToday(),
     newLimit: getNewLimit(),
     cards: getCardKinds(),
+    scope: getReviewScope(),
   });
   if (getShuffle()) {
     for (let i = items.length - 1; i > 0; i--) {
@@ -236,6 +239,43 @@ export const isLeech = (w: Word) => lapses(w) >= LEECH_LAPSES;
 export const resetProgress = (id: number) => invoke<Word>("reset_progress", { id });
 
 /** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
+/** 把单词的标签换成 `tags`（后端会整理标签名、去重） */
+export const setWordTags = (id: number, tags: string[]) => invoke<Word>("set_word_tags", { id, tags });
+
+/** 标签最长多少个字（和后端 db::TAG_MAX_CHARS 一致） */
+export const TAG_MAX_CHARS = 20;
+
+/** 所有用到的标签和各自的单词数，按名字排序（忽略大小写合并） */
+export function allTags(words: Word[]): { name: string; count: number }[] {
+  const map = new Map<string, { name: string; count: number }>();
+  for (const w of words)
+    for (const tag of w.tags) {
+      const key = tag.toLowerCase();
+      const entry = map.get(key) ?? { name: tag, count: 0 };
+      entry.count++;
+      map.set(key, entry);
+    }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "zh"));
+}
+
+export const hasTag = (w: Word, tag: string) => w.tags.some((t) => t.toLowerCase() === tag.toLowerCase());
+
+/** 复习范围：null 全部；"" 无标签；否则是某个标签 */
+export type ReviewScope = string | null;
+
+const SCOPE_KEY = "review.scope";
+
+export function getReviewScope(): ReviewScope {
+  try {
+    const v = JSON.parse(localStorage.getItem(SCOPE_KEY) ?? "null");
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export const setReviewScope = (scope: ReviewScope) => localStorage.setItem(SCOPE_KEY, JSON.stringify(scope));
+
 export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?: boolean }) =>
   invoke<Word>("set_word_flags", { id, suspended: flags.suspended ?? null, flagged: flags.flagged ?? null });
 
@@ -269,7 +309,7 @@ export const updateWord = (id: number, fields: WordFields) =>
 export function matchesQuery(w: Word, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [w.word, w.pos, w.meaning, w.meaningEn, w.example, w.exampleZh, w.note].some((s) =>
+  return [w.word, w.pos, w.meaning, w.meaningEn, w.example, w.exampleZh, w.note, ...w.tags].some((s) =>
     s.toLowerCase().includes(q),
   );
 }
@@ -289,7 +329,9 @@ export interface ImportResult {
 export const exportWords = (path: string) => invoke<number>("export_words", { path });
 
 /** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
-export const importWords = (path: string) => invoke<ImportResult>("import_words", { path });
+/** 导入；`tag` 非空时给这一批单词都加上这个标签（已经有的单词也加） */
+export const importWords = (path: string, tag: string) =>
+  invoke<ImportResult>("import_words", { path, tag: tag.trim() || null });
 
 /** 丢掉自己改过的词性 / 中英文释义，恢复成词库内容 */
 export const resetWordContent = (id: number) => invoke<Word>("reset_word_content", { id });
