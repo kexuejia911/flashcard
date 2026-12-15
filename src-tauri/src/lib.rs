@@ -133,7 +133,11 @@ fn review_word(state: State<'_, AppState>, id: i64, card: u8, rating: u8) -> Res
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "单词不存在".to_string())?;
     let now = db::now_secs();
-    let (next, due_in) = srs::schedule(w.card(card).map(|c| &c.srs), r, now);
+    let prev = w.card(card).map(|c| &c.srs);
+    // 抖动的种子：同一个词、同一张卡、第几次复习，撤销后重新评分结果一样
+    let reps = prev.map_or(0, |p| p.reps) as u64;
+    let seed = (id as u64) << 24 ^ (card as u64) << 16 ^ reps;
+    let (next, due_in) = srs::schedule_fuzzed(prev, r, now, seed);
     db::save_review(&conn, id, card, &next, now + due_in, rating, now)
         .map_err(|e| e.to_string())?;
     db::get_word(&conn, id)

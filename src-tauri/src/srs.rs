@@ -11,6 +11,9 @@
 //! - 复习：按 S 算间隔（天）。选「重来」算一次遗忘，进入重新学习
 //! - 重新学习：走重学步骤（10 分钟），走完再回到复习
 //!
+//! 按天的间隔会加一点随机抖动（fuzz，和 py-fsrs 一样的幅度），免得一批同时加的词总在同一天到期。
+//! 随机数由调用方给的种子算出，同样的输入总是同样的结果。
+//!
 //! 同一天内的再次复习用 FSRS-5 的短期公式更新 S。公式见
 //! <https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm>。
 
@@ -145,6 +148,37 @@ fn interval_for(s: f64) -> i64 {
     (days.round() as i64).clamp(1, MAX_INTERVAL_DAYS)
 }
 
+/// 由种子得到 [0, 1) 里的伪随机数（splitmix64）
+pub fn unit_random(seed: u64) -> f64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// 给间隔（天）加抖动，`u` 是 [0, 1) 的随机数。和 py-fsrs 一样：不到 2.5 天不抖；
+/// 抖动幅度 = 1 天 + 间隔落在 2.5–7 天那段的 15% + 7–20 天那段的 10% + 20 天以上那段的 5%，结果不少于 2 天
+pub fn fuzz_days(days: i64, u: f64) -> i64 {
+    let ivl = days as f64;
+    if ivl < 2.5 {
+        return days;
+    }
+    let ranges = [
+        (2.5, 7.0, 0.15),
+        (7.0, 20.0, 0.1),
+        (20.0, f64::INFINITY, 0.05),
+    ];
+    let delta = 1.0
+        + ranges
+            .iter()
+            .map(|&(start, end, factor)| factor * (ivl.min(end) - start).max(0.0))
+            .sum::<f64>();
+    let lo = ((ivl - delta).round() as i64).max(2);
+    let hi = ((ivl + delta).round() as i64).min(MAX_INTERVAL_DAYS);
+    (lo + (u * (hi - lo + 1) as f64).floor() as i64).min(hi)
+}
+
 /// 某个评分之后的 (稳定性, 难度)
 fn memory_after(prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64) {
     let Some(p) = prev else {
@@ -165,9 +199,13 @@ fn memory_after(prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64)
     (s.max(0.01), d)
 }
 
-/// 复习阶段三档"答对"各自的间隔（天），保证 困难 < 良好 < 简单
-fn review_intervals(prev: Option<&SrsState>, now: i64) -> [i64; 3] {
-    let i = |r| interval_for(memory_after(prev, r, now).0);
+/// 复习阶段三档"答对"各自的间隔（天），保证 困难 < 良好 < 简单。
+/// 三档用同一个随机数抖动，抖完再保证一次递增
+fn review_intervals(prev: Option<&SrsState>, now: i64, u: Option<f64>) -> [i64; 3] {
+    let i = |r| {
+        let days = interval_for(memory_after(prev, r, now).0);
+        u.map_or(days, |u| fuzz_days(days, u))
+    };
     let hard = i(Rating::Hard);
     let good = i(Rating::Good).max(hard + 1);
     let easy = i(Rating::Easy).max(good + 1);
@@ -193,8 +231,29 @@ fn step_next(steps: &[i64], step: usize, rating: Rating) -> Option<(usize, i64)>
     }
 }
 
-/// 根据评分算出新状态，以及距现在多少秒后到期。
+/// 根据评分算出新状态，以及距现在多少秒后到期。不加抖动，只在单测里用。
+#[cfg(test)]
 pub fn schedule(prev: Option<&SrsState>, rating: Rating, now: i64) -> (SrsState, i64) {
+    schedule_with(prev, rating, now, None)
+}
+
+/// 根据评分算出新状态，以及距现在多少秒后到期；按天的间隔加抖动，`seed` 决定抖多少
+pub fn schedule_fuzzed(
+    prev: Option<&SrsState>,
+    rating: Rating,
+    now: i64,
+    seed: u64,
+) -> (SrsState, i64) {
+    schedule_with(prev, rating, now, Some(unit_random(seed)))
+}
+
+fn schedule_with(
+    prev: Option<&SrsState>,
+    rating: Rating,
+    now: i64,
+    u: Option<f64>,
+) -> (SrsState, i64) {
+    let fuzz = |days: i64| u.map_or(days, |u| fuzz_days(days, u));
     let (stability, difficulty) = memory_after(prev, rating, now);
     let phase = prev.map_or(Phase::Learning, |p| p.phase);
     let step = prev.map_or(0, |p| p.step.max(0) as usize);
@@ -203,7 +262,7 @@ pub fn schedule(prev: Option<&SrsState>, rating: Rating, now: i64) -> (SrsState,
         Phase::Review => match rating {
             Rating::Again => (Phase::Relearning, 0, 0, RELEARNING_STEPS[0]),
             r => {
-                let days = review_intervals(prev, now)[r as usize - 2];
+                let days = review_intervals(prev, now, u)[r as usize - 2];
                 (Phase::Review, 0, days, days * DAY)
             }
         },
@@ -217,9 +276,9 @@ pub fn schedule(prev: Option<&SrsState>, rating: Rating, now: i64) -> (SrsState,
                 Some((step, secs)) => (phase, step, 0, secs),
                 None => {
                     // 毕业：按稳定性定间隔；选简单时至少比选良好毕业多 1 天
-                    let mut days = interval_for(stability);
+                    let mut days = fuzz(interval_for(stability));
                     if rating == Rating::Easy {
-                        let good = interval_for(memory_after(prev, Rating::Good, now).0);
+                        let good = fuzz(interval_for(memory_after(prev, Rating::Good, now).0));
                         days = days.max(good + 1).min(MAX_INTERVAL_DAYS);
                     }
                     (Phase::Review, 0, days, days * DAY)
@@ -387,6 +446,14 @@ mod tests {
                     p[0] < p[1] && p[1] < p[2] && p[2] < p[3],
                     "{p:?} {st:?} late={late}"
                 );
+                // 加了抖动也一样
+                for seed in 0..20 {
+                    let p = Rating::ALL.map(|r| schedule_fuzzed(st.as_ref(), r, T0 + late, seed).1);
+                    assert!(
+                        p[0] < p[1] && p[1] < p[2] && p[2] < p[3],
+                        "{p:?} {st:?} late={late} seed={seed}"
+                    );
+                }
             }
         }
     }
@@ -404,6 +471,72 @@ mod tests {
                 .0
                 .interval_days,
             MAX_INTERVAL_DAYS
+        );
+    }
+
+    #[test]
+    fn fuzz_keeps_short_intervals_and_stays_in_range() {
+        for u in [0.0, 0.3, 0.999] {
+            assert_eq!(fuzz_days(1, u), 1);
+            assert_eq!(fuzz_days(2, u), 2);
+        }
+        // 3 天：幅度 1.075 天 → 2–4 天
+        assert_eq!(fuzz_days(3, 0.0), 2);
+        assert_eq!(fuzz_days(3, 0.999), 4);
+        // 100 天：幅度 1 + 0.675 + 1.3 + 4 = 6.975 → 93–107 天
+        assert_eq!(fuzz_days(100, 0.0), 93);
+        assert_eq!(fuzz_days(100, 0.999), 107);
+        assert!(fuzz_days(MAX_INTERVAL_DAYS, 0.999) <= MAX_INTERVAL_DAYS);
+        // 随机数越大间隔不变短
+        for days in [3, 10, 50, 400] {
+            let mut last = 0;
+            for i in 0..100 {
+                let d = fuzz_days(days, i as f64 / 100.0);
+                assert!(d >= last);
+                last = d;
+            }
+        }
+    }
+
+    #[test]
+    fn unit_random_is_deterministic_and_spread() {
+        assert_eq!(unit_random(42), unit_random(42));
+        let xs: Vec<f64> = (0..1000).map(unit_random).collect();
+        assert!(xs.iter().all(|x| (0.0..1.0).contains(x)));
+        let low = xs.iter().filter(|&&x| x < 0.5).count();
+        assert!((400..600).contains(&low), "{low}");
+    }
+
+    #[test]
+    fn fuzzed_schedule_spreads_due_days_but_keeps_order() {
+        let st = review(20.0, 5.0);
+        let now = T0 + days(20);
+        let plain = schedule(Some(&st), Rating::Good, now).0.interval_days;
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..200 {
+            let fuzzed: Vec<i64> = Rating::ALL
+                .map(|r| schedule_fuzzed(Some(&st), r, now, seed).1)
+                .to_vec();
+            assert!(fuzzed.windows(2).all(|w| w[0] < w[1]), "{fuzzed:?}");
+            let good = schedule_fuzzed(Some(&st), Rating::Good, now, seed).0;
+            assert_eq!(good.interval_days * DAY, fuzzed[2]);
+            assert!(
+                (good.interval_days - plain).abs() <= 1 + plain / 10,
+                "{plain} {good:?}"
+            );
+            seen.insert(good.interval_days);
+        }
+        // 同样的词同一天复习，到期日分散到好几天
+        assert!(seen.len() >= 3, "{seen:?}");
+        // 同样的种子结果一样
+        assert_eq!(
+            schedule_fuzzed(Some(&st), Rating::Good, now, 7),
+            schedule_fuzzed(Some(&st), Rating::Good, now, 7)
+        );
+        // 学习步骤里（按分钟）不抖
+        assert_eq!(
+            schedule_fuzzed(None, Rating::Good, T0, 7),
+            schedule(None, Rating::Good, T0)
         );
     }
 }
