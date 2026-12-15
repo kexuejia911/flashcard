@@ -394,6 +394,73 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
     Ok(s)
 }
 
+/// 撤销这个词最近一次评分：删掉它最后一条复习日志，把调度状态恢复成评分前的样子
+/// （`prev` 为 None 表示评分前还是新词）。返回恢复后的单词。
+pub fn undo_review(
+    conn: &Connection,
+    word_id: i64,
+    prev: Option<(&SrsState, i64)>,
+) -> Result<Word, WordError> {
+    conn.execute_batch("BEGIN")?;
+    let res = (|| -> Result<(), WordError> {
+        let removed = conn.execute(
+            "DELETE FROM review_log WHERE id = (SELECT MAX(id) FROM review_log WHERE word_id = ?1)",
+            [word_id],
+        )?;
+        if removed == 0 {
+            return Err(WordError::NotFound);
+        }
+        match prev {
+            Some((state, due_at)) => {
+                write_state(conn, word_id, state, due_at)?;
+            }
+            None => {
+                conn.execute("DELETE FROM review_state WHERE word_id = ?1", [word_id])?;
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+    get_word(conn, word_id)?.ok_or(WordError::NotFound)
+}
+
+/// 写入（插入或覆盖）一个词的调度状态
+fn write_state(
+    conn: &Connection,
+    word_id: i64,
+    state: &SrsState,
+    due_at: i64,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
+            interval_days, last_review, phase, step)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(word_id) DO UPDATE SET
+            due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
+            stability = excluded.stability, difficulty = excluded.difficulty,
+            interval_days = excluded.interval_days, last_review = excluded.last_review,
+            phase = excluded.phase, step = excluded.step",
+        params![
+            word_id,
+            due_at,
+            state.reps,
+            state.lapses,
+            state.stability,
+            state.difficulty,
+            state.interval_days,
+            state.last_review,
+            state.phase as i64,
+            state.step
+        ],
+    )
+}
+
 /// 保存一次复习：更新调度状态并记一条日志。
 pub fn save_review(
     conn: &Connection,
@@ -405,28 +472,7 @@ pub fn save_review(
 ) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN")?;
     let res = (|| {
-        conn.execute(
-            "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
-                interval_days, last_review, phase, step)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(word_id) DO UPDATE SET
-                due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
-                stability = excluded.stability, difficulty = excluded.difficulty,
-                interval_days = excluded.interval_days, last_review = excluded.last_review,
-                phase = excluded.phase, step = excluded.step",
-            params![
-                word_id,
-                due_at,
-                state.reps,
-                state.lapses,
-                state.stability,
-                state.difficulty,
-                state.interval_days,
-                state.last_review,
-                state.phase as i64,
-                state.step
-            ],
-        )?;
+        write_state(conn, word_id, state, due_at)?;
         conn.execute(
             "INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (?1, ?2, ?3)",
             params![word_id, rating, now],
@@ -718,6 +764,37 @@ mod tests {
 
     fn names(ws: Vec<Word>) -> Vec<String> {
         ws.into_iter().map(|w| w.word).collect()
+    }
+
+    #[test]
+    fn undo_restores_previous_state_and_drops_log() {
+        let c = mem();
+        let w = add_word(&c, "hello", "", "").unwrap();
+        let logs = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0))
+                .unwrap()
+        };
+        // 新词评一次分，再撤销：回到新词，日志清空
+        save_review(&c, w.id, &state(0), 1600, 3, 1000).unwrap();
+        let back = undo_review(&c, w.id, None).unwrap();
+        assert_eq!((back.srs, back.due_at, logs(&c)), (None, None, 0));
+
+        // 连评两次，撤销第二次：回到第一次之后的状态，只剩一条日志
+        save_review(&c, w.id, &state(2), 5000, 3, 1000).unwrap();
+        save_review(&c, w.id, &state(6), 9000, 4, 2000).unwrap();
+        let back = undo_review(&c, w.id, Some((&state(2), 5000))).unwrap();
+        assert_eq!(
+            (back.srs, back.due_at, logs(&c)),
+            (Some(state(2)), Some(5000), 1)
+        );
+        let left: i64 = c
+            .query_row("SELECT reviewed_at FROM review_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1000);
+
+        // 没有可撤销的记录时报错，状态不变
+        undo_review(&c, w.id, None).unwrap();
+        assert!(undo_review(&c, w.id, None).is_err());
     }
 
     #[test]

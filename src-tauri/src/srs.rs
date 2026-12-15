@@ -14,7 +14,7 @@
 //! 同一天内的再次复习用 FSRS-5 的短期公式更新 S。公式见
 //! <https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm>。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const DAY: i64 = 86_400;
 /// 新词的学习步骤（秒）
@@ -35,7 +35,7 @@ const FACTOR: f64 = 19.0 / 81.0;
 const RETENTION: f64 = 0.9;
 
 /// 学习阶段（存数据库时用数字 1/2/3）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
     Learning = 1,
@@ -53,7 +53,7 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SrsState {
     pub phase: Phase,

@@ -98,6 +98,10 @@ export const reviewStats = () =>
 export const reviewWord = (id: number, rating: 1 | 2 | 3 | 4) =>
   invoke<Word>("review_word", { id, rating });
 
+/** 撤销这个词最近一次评分，恢复成评分前的 `before`（复习页自己记着） */
+export const undoReview = (before: Word) =>
+  invoke<Word>("undo_review", { id: before.id, prev: before.srs, prevDueAt: before.dueAt });
+
 /** 把秒数格式化成"10分钟 / 3天 / 2.5个月 / 1.2年" */
 export function formatDuration(secs: number): string {
   const min = secs / 60;
@@ -111,6 +115,21 @@ export function formatDuration(secs: number): string {
 }
 
 const trim = (n: number) => (Math.round(n * 10) / 10).toString();
+
+/** 复习间隔达到多少天算"已掌握"（和后端 db::MASTERED_DAYS 一致） */
+export const MASTERED_DAYS = 21;
+
+/** 单词所处的学习状态：没学过 / 学习中（含重新学习）/ 巩固中 / 已掌握 */
+export type WordStatus = "new" | "learning" | "young" | "mastered";
+
+export function wordStatus(w: Word): WordStatus {
+  if (w.srs === null) return "new";
+  if (w.srs.phase !== "review") return "learning";
+  return w.srs.intervalDays >= MASTERED_DAYS ? "mastered" : "young";
+}
+
+/** 今天（本地时间）之内到期，要复习的 */
+export const isDueToday = (w: Word) => w.dueAt !== null && w.dueAt <= endOfToday();
 
 /** 单词列表里显示的复习状态 */
 export function formatDue(w: Word): string {

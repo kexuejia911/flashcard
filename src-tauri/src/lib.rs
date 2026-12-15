@@ -191,6 +191,24 @@ fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Word, 
         .ok_or_else(|| "单词不存在".to_string())
 }
 
+/// 撤销这个词最近一次评分。`prev` / `prev_due_at` 是评分前的状态（前端保存的），都为空表示评分前是新词。
+#[tauri::command]
+fn undo_review(
+    state: State<'_, AppState>,
+    id: i64,
+    prev: Option<srs::SrsState>,
+    prev_due_at: Option<i64>,
+) -> Result<Word, String> {
+    let prev = match (&prev, prev_due_at) {
+        (Some(s), Some(due)) => Some((s, due)),
+        _ => None,
+    };
+    db::undo_review(&*state.conn()?, id, prev).map_err(|e| match e {
+        db::WordError::NotFound => "没有可以撤销的评分".to_string(),
+        e => e.to_string(),
+    })
+}
+
 fn is_ext(path: &str, ext: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -253,6 +271,7 @@ pub fn run() {
             delete_word,
             review_queue,
             review_word,
+            undo_review,
             review_stats,
             export_words,
             import_words

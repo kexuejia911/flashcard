@@ -31,11 +31,11 @@
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / undo_review / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
 - `src/App.tsx`：顶栏和「复习 / 单词 / 统计」标签切换（启动默认进复习页）；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
-- `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索
-- `src/Review.tsx`：复习界面、快捷键、例句高亮
+- `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索、按状态筛选和排序（选择存在 localStorage `words.filter` / `words.sort`）
+- `src/Review.tsx`：复习界面、快捷键、例句高亮、撤销评分。撤销靠前端在本次复习里记下每次评分前的单词（不跨会话），`db::undo_review` 用它恢复状态并删掉该词最后一条日志
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 - `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）和每日新词上限设置
 
@@ -85,17 +85,15 @@
 
 ## 待做（大致顺序）
 
-1. 撤销上一次评分（Ctrl+Z）：恢复之前的 `review_state` 并删掉最后一条 `review_log`
-2. 单词列表按状态筛选、排序：今天到期 / 新词 / 学习中 / 巩固中 / 已掌握，按添加时间或到期时间排
-3. 暂停 / 标记单词：暂停的词不进复习队列；难词可以标记；反复忘记的"顽固词"自动提示
-4. 重置某个词的复习进度
-5. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
-6. 单词本 / 标签：按词书或来源分组，只复习某一组
-7. 深色模式（跟随系统）
-8. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-9. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
-10. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-11. 图片（用户暂时不要）
+1. 暂停 / 标记单词：暂停的词不进复习队列；难词可以标记；反复忘记的"顽固词"自动提示
+2. 重置某个词的复习进度
+3. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
+4. 单词本 / 标签：按词书或来源分组，只复习某一组
+5. 深色模式（跟随系统）
+6. 复习提醒：有到期单词时弹系统通知，或常驻托盘
+7. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
+8. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+9. 图片（用户暂时不要）
 
 ## 常用命令
 

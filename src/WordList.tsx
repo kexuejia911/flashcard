@@ -9,12 +9,14 @@ import {
   deleteWord,
   describeAuto,
   formatDue,
+  isDueToday,
   isIncomplete,
   listWords,
   matchesQuery,
   playWord,
   speak,
   updateWord,
+  wordStatus,
 } from "./api";
 
 const POS_OPTIONS = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "pron.", "phr."];
@@ -31,6 +33,31 @@ function autoMessage(prefix: string, w: Word) {
   };
 }
 
+type Filter = "all" | "due" | "new" | "learning" | "young" | "mastered";
+type Sort = "added-desc" | "added-asc" | "due" | "alpha";
+
+const FILTER_KEY = "words.filter";
+const SORT_KEY = "words.sort";
+
+const FILTERS: { key: Filter; label: string; test: (w: Word) => boolean }[] = [
+  { key: "all", label: "全部", test: () => true },
+  { key: "due", label: "今天要复习", test: isDueToday },
+  { key: "new", label: "没学过", test: (w) => wordStatus(w) === "new" },
+  { key: "learning", label: "学习中", test: (w) => wordStatus(w) === "learning" },
+  { key: "young", label: "巩固中", test: (w) => wordStatus(w) === "young" },
+  { key: "mastered", label: "已掌握", test: (w) => wordStatus(w) === "mastered" },
+];
+
+/** 到期时间排序：没学过的排在最后 */
+const dueKey = (w: Word) => w.dueAt ?? Number.MAX_SAFE_INTEGER;
+
+const SORTS: Record<Sort, { label: string; compare: (a: Word, b: Word) => number }> = {
+  "added-desc": { label: "最近添加", compare: (a, b) => b.createdAt - a.createdAt || b.id - a.id },
+  "added-asc": { label: "最早添加", compare: (a, b) => a.createdAt - b.createdAt || a.id - b.id },
+  due: { label: "最先到期", compare: (a, b) => dueKey(a) - dueKey(b) || a.id - b.id },
+  alpha: { label: "字母顺序", compare: (a, b) => a.word.localeCompare(b.word, "en", { sensitivity: "base" }) },
+};
+
 export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [words, setWords] = useState<Word[]>([]);
   const [word, setWord] = useState("");
@@ -41,6 +68,15 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [completingId, setCompletingId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  // 上次选的筛选和排序（localStorage 里的值不认识就用默认）
+  const [filter, setFilter] = useState<Filter>(() => {
+    const f = localStorage.getItem(FILTER_KEY);
+    return FILTERS.some((x) => x.key === f) ? (f as Filter) : "all";
+  });
+  const [sort, setSort] = useState<Sort>(() => {
+    const s = localStorage.getItem(SORT_KEY);
+    return s && s in SORTS ? (s as Sort) : "added-desc";
+  });
   const [showTransfer, setShowTransfer] = useState(false);
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
   const batchCancel = useRef(false);
@@ -174,7 +210,23 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     if (todo.length) runBatch(todo);
   }
 
-  const shown = words.filter((w) => matchesQuery(w, query));
+  function chooseFilter(f: Filter) {
+    setFilter(f);
+    localStorage.setItem(FILTER_KEY, f);
+  }
+
+  function chooseSort(s: Sort) {
+    setSort(s);
+    localStorage.setItem(SORT_KEY, s);
+  }
+
+  const counts = Object.fromEntries(FILTERS.map((f) => [f.key, words.filter(f.test).length])) as Record<
+    Filter,
+    number
+  >;
+  const activeFilter = FILTERS.find((f) => f.key === filter) ?? FILTERS[0];
+  const shown = words.filter((w) => activeFilter.test(w) && matchesQuery(w, query)).sort(SORTS[sort].compare);
+  const narrowed = query.trim() !== "" || filter !== "all";
 
   return (
     <>
@@ -210,7 +262,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
 
       <div className="list-bar">
         <span className="count">
-          {query.trim() ? `找到 ${shown.length} / ${words.length} 个单词` : `共 ${words.length} 个单词`}
+          {narrowed ? `找到 ${shown.length} / ${words.length} 个单词` : `共 ${words.length} 个单词`}
         </span>
         <button
           className={showTransfer ? "ghost active" : "ghost"}
@@ -236,6 +288,30 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
         </div>
       </div>
 
+      {words.length > 0 && (
+        <div className="filter-bar">
+          <div className="chips">
+            {FILTERS.map((f) => (
+              <button
+                key={f.key}
+                className={filter === f.key ? "chip active" : "chip"}
+                onClick={() => chooseFilter(f.key)}
+              >
+                {f.label}
+                <span className="chip-count">{counts[f.key]}</span>
+              </button>
+            ))}
+          </div>
+          <select value={sort} onChange={(e) => chooseSort(e.target.value as Sort)} title="排序">
+            {(Object.keys(SORTS) as Sort[]).map((k) => (
+              <option key={k} value={k}>
+                {SORTS[k].label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {showTransfer && <Transfer onImported={onImported} onMessage={setMessage} />}
 
       {batch && (
@@ -255,7 +331,11 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       {words.length === 0 ? (
         <p className="empty">还没有单词，在上面添加一个，或者用「导入 / 导出」批量导入。</p>
       ) : shown.length === 0 ? (
-        <p className="empty">没有找到包含「{query.trim()}」的单词。</p>
+        <p className="empty">
+          {query.trim()
+            ? `「${activeFilter.label}」里没有找到包含「${query.trim()}」的单词。`
+            : `「${activeFilter.label}」里没有单词。`}
+        </p>
       ) : (
         <ul className="word-list">
           {shown.map((w) =>
