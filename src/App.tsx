@@ -6,6 +6,7 @@ import { Lang, getLang, setLang, t } from "./i18n";
 import Review from "./Review";
 import SettingsPage from "./Settings";
 import StatsPage from "./Stats";
+import { initWindow, onDueCount } from "./tray";
 import WordList, { showBookInWordList } from "./WordList";
 import "./App.css";
 
@@ -48,11 +49,21 @@ function App() {
 
   const refreshCount = useCallback(() => {
     reviewQueue()
-      .then((q) => setDueCount(q.length))
+      .then((q) => {
+        setDueCount(q.length);
+        return onDueCount(q.length);
+      })
       .catch(() => setDueCount(null));
   }, []);
 
   useEffect(refreshCount, [refreshCount, tab]);
+
+  // 托盘、关窗口的行为；每分钟重算一次要复习的卡数（到期的卡变多了、过了零点），需要时弹提醒
+  useEffect(() => {
+    initWindow().catch((e) => console.error("初始化窗口失败", e));
+    const timer = setInterval(refreshCount, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshCount]);
 
   return (
     <div className="shell">

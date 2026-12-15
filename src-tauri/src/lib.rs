@@ -280,9 +280,37 @@ fn import_words(
         .map_err(|e| e.to_string())
 }
 
+/// 开机自启动时带的命令行参数
+const AUTOSTART_ARG: &str = "--autostart";
+
+/// 这次是不是开机自启动的
+#[tauri::command]
+fn launched_at_login() -> bool {
+    std::env::args().any(|a| a == AUTOSTART_ARG)
+}
+
+/// 显示主窗口并放到最前（从托盘、再次打开软件时）
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 只开一个：缩在托盘时再打开软件，就把已有的窗口叫出来（要第一个注册）
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(AUTOSTART_ARG)
+                .build(),
+        )
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -308,6 +336,11 @@ pub fn run() {
                 audio_dir,
                 http: audio::http_client(),
             });
+            // 窗口一开始是隐藏的（tauri.conf.json 的 visible: false）。
+            // 开机自启动时由前端决定：开了托盘就留在托盘，没开就最小化
+            if !launched_at_login() {
+                show_main_window(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -330,7 +363,8 @@ pub fn run() {
             reset_progress,
             review_stats,
             export_words,
-            import_words
+            import_words,
+            launched_at_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

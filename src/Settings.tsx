@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CARD_KINDS,
   CardKind,
@@ -17,6 +17,7 @@ import {
 import { Lang, getLang, t } from "./i18n";
 import { Segmented, useMeaningLang } from "./MeaningSwitch";
 import Transfer from "./Transfer";
+import { getAutostart, getRemindOn, getTrayOn, setAutostart, setRemindOn, setTrayOn } from "./tray";
 
 /** 设置页：语言、复习、发音、导入导出 */
 export default function SettingsPage({
@@ -32,6 +33,15 @@ export default function SettingsPage({
   const [onlineAudio, setOnlineAudioState] = useState(getOnlineAudio);
   const [kinds, setKinds] = useState<CardKind[]>(getCardKinds);
   const [shuffle, setShuffleState] = useState(getShuffle);
+  const [trayOn, setTrayOnState] = useState(getTrayOn);
+  const [remindOn, setRemindOnState] = useState(getRemindOn);
+  // 开机自启动存在系统里，异步读；读出来之前不显示勾选状态
+  const [autostart, setAutostartState] = useState<boolean | null>(null);
+  useEffect(() => {
+    getAutostart()
+      .then(setAutostartState)
+      .catch(() => setAutostartState(false));
+  }, []);
 
   /** 勾选 / 取消一种复习方式（至少留一种） */
   function toggleKind(k: CardKind) {
@@ -163,6 +173,53 @@ export default function SettingsPage({
           {t(
             "某个词第一次播放时从有道词典的在线接口下载美音并存在本地，之后离线也能播放；没联网或没有真人发音时用系统语音。关掉后不再联网下载，只播放已经下载过的，其余用系统语音。",
             "The first time a word is played, its US pronunciation is downloaded from Youdao Dictionary's online service and saved locally, so it plays offline afterwards. Without a connection or a recording, the system voice is used. When off, nothing is downloaded; only saved recordings play, and the system voice is used for the rest.",
+          )}
+        </p>
+      </section>
+
+      <section className="stat-box">
+        <h3>{t("提醒", "Reminders")}</h3>
+        <label className="setting">
+          <input
+            type="checkbox"
+            checked={remindOn}
+            onChange={(e) => {
+              setRemindOn(e.target.checked);
+              setRemindOnState(e.target.checked);
+            }}
+          />
+          {t("有要复习的单词时弹系统通知", "Show a notification when cards are due")}
+        </label>
+        <label className="setting">
+          <input
+            type="checkbox"
+            checked={trayOn}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setTrayOnState(on);
+              setTrayOn(on).catch((err) => setMessage({ text: String(err), error: true }));
+            }}
+          />
+          {t("关闭窗口后留在托盘", "Keep running in the tray when the window is closed")}
+        </label>
+        <label className="setting">
+          <input
+            type="checkbox"
+            checked={autostart ?? false}
+            disabled={autostart === null}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setAutostart(on)
+                .then(() => setAutostartState(on))
+                .catch((err) => setMessage({ text: String(err), error: true }));
+            }}
+          />
+          {t("开机自动启动", "Start with Windows")}
+        </label>
+        <p className="muted small">
+          {t(
+            "软件开着的时候才能提醒：窗口不在前台时，每天第一次有要复习的卡提醒一次，复习完后又有卡到期再提醒一次。留在托盘时点窗口的 × 只是隐藏，单击托盘图标打开，右键菜单里退出。开机自动启动时，留在托盘就不弹窗口，否则窗口最小化。",
+            "Reminders only work while the app is running: when the window is not in front, you get one notification the first time cards are due each day, and another if more cards become due after you finish. With the tray option, × only hides the window; click the tray icon to open it and use its right-click menu to quit. When started with Windows, the app stays in the tray, or starts minimized if the tray option is off.",
           )}
         </p>
       </section>

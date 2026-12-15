@@ -33,15 +33,17 @@
 - SQLite（`rusqlite` bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<发音缓存id>.mp3`
 - 离线词库 ECDICT（MIT）：`scripts/build_ecdict.py` 生成 `src-tauri/resources/ecdict.db`（约 60 MB，不进仓库；`ECDICT-LICENSE.txt` 进仓库），`bundle.resources` 装到程序目录，启动时 `resolve("resources/ecdict.db", BaseDirectory::Resource)` 找到后 `ATTACH` 成只读的 `ecdict` 库，找不到就报错。`pnpm tauri dev` 会自动复制到 `target/debug/resources/`
 - 网络：Rust 侧 `reqwest`，只用于下载发音
+- 插件：dialog、opener、notification（通知）、autostart（开机自启动，写注册表 `HKCU\...\Run`，带参数 `--autostart`）、single-instance（再次打开时叫出已有窗口）；托盘用 tauri 的 `tray-icon` 功能，在前端用 JS API 建
 
 ## 代码结构
 
 - `src-tauri/src/db.rs`：建表、查词库（`dict_entry` / `suggest` / `require_in_dict`）、单词和单词本的增删改查、发音缓存、复习队列、统计、导入。函数只依赖 `&Connection`；单测用内存库 + 内存词库（`mem()` 里 `ATTACH ':memory:'` 再用 `ECDICT_SCHEMA` 建表）
 - `src-tauri/src/ecdict.rs`：整理词库内容的纯函数：`format()` 中文释义（只留词性行、每行最多 4 个义项、`a.`→`adj.`、`ad.`→`adv.`、vt./vi. 合成 v.）、`format_en()` 英文释义（词性写法统一、同词性合一行、最多 3 个义项、续行接上、`>` 开头的例子丢掉）、`phonetic()`（`'`→`ˈ`）、`edit_distance()`（含相邻对调）
 - `src-tauri/src/srs.rs`：FSRS 调度纯函数；`audio.rs`：下载有道发音；`transfer.rs`：JSON 备份、CSV 读写、GBK 识别的纯函数
-- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words`），启动时建表、挂载词库
+- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words / launched_at_login`），启动时建表、挂载词库。窗口配置是 `visible: false`，普通启动由 Rust 在 setup 里显示，开机自启动（带 `--autostart`）时交给前端：开了托盘就不显示，没开就最小化
 - `scripts/build_ecdict.py`：下载 ECDICT 固定提交的 CSV（缓存在 `.cache/ecdict/`），生成 `ecdict` 表，只用标准库；表结构和 `db::ECDICT_SCHEMA` 一致
 - `src/api.ts`：前端调用封装、播放（`get_audio` 拿 mp3 字节转 Blob，失败用系统语音）、localStorage 设置、状态判断、时间格式化、搜索
+- `src/tray.ts`：托盘（菜单「打开 / 退出」，退出用 `destroy()` 绕过关窗口拦截；页面刷新后菜单回调失效，所以每次都删了重建，排队做）、关窗口时缩到托盘（`onCloseRequested`）、开机自启动、复习提醒 `onDueCount`。App 每分钟和每次换页重算今天要复习的卡数，交给 `onDueCount`：更新托盘提示；窗口在前台（可见、没最小化、有焦点）记为今天已看到；否则开了提醒、今天还没提醒过（或者卡数从 0 变成大于 0）就发通知
 - `src/i18n.ts`：文案直接写 `t("中文", "English")`；模块顶层的标签写成函数在渲染时取；换语言时 App 给 `<main>` 换 `key` 整页重建。Rust 错误是中文，英文界面用 `trError` 按固定文案 / 前缀翻译（改 Rust 错误文案要同步）
 - `src/MeaningSwitch.tsx`：分段按钮 `Segmented`、复习页的「中 / EN」切换、`useMeaningLang`
 - `src/App.tsx`：顶栏和五个标签页；`reviewing`（复习开没开始，只在内存）；`useAutoZoom` 窗口大于 1100×820 时用 `setZoom` 放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）
@@ -50,7 +52,7 @@
 - `src/Books.tsx`：单词本页（新建、改名、删除、加词、点名字跳单词页、点「复习」设好范围直接开始）。删掉的正好是复习范围时退回全部
 - `src/Settings.tsx`（设置页，下面嵌 `Transfer.tsx` 导入导出面板，用 `@tauri-apps/plugin-dialog` 选文件）、`src/Stats.tsx`（统计页，CSS 柱状图，没用图表库）
 
-localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）。
+localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`remind.enabled`（默认开）、`tray.enabled`（默认关）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
 
 ## 数据模型
 
@@ -96,11 +98,10 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 待做（大致顺序）
 
-1. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-2. 间隔随机抖动（fuzz）：避免一批导入的词总在同一天到期；用确定性的种子
-3. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-4. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
-5. 图片（用户暂时不要）
+1. 间隔随机抖动（fuzz）：避免一批导入的词总在同一天到期；用确定性的种子
+2. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+3. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
+4. 图片（用户暂时不要）
 
 ## 常用命令
 
@@ -120,6 +121,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 - 工具只装在 C 盘默认位置或本项目内；pnpm 缓存通过 `pnpm-workspace.yaml` 的 `storeDir` 放在 `.pnpm-store/`
 - Bash 里跑 Python 读写中文用 `python -I`，脚本里 `sys.stdout.reconfigure(encoding="utf-8")`。Bash 工具会把 heredoc 里的 `\\` 变成 `\`（`"\u0000"` 会变成真的 NUL），带反斜杠的替换脚本先写成文件再跑
 - computer-use 实测：`request_access` 传 exe 完整路径（开发版 `E:\flashcard\src-tauri\target\debug\flashcard.exe`，打包版在 `target\release\`）。窗口默认 960×760 居中。关开发版要点窗口的 ×，直接杀进程 localStorage 可能来不及写盘
+- 开发版的系统通知显示成「Windows PowerShell」发的（通知插件只给安装版设 AppUserModelID）。这台电脑的 Windows 通知总开关是关的（`HKCU\...\PushNotifications\ToastEnabled = 0`），通知测不到。测开机自启动：结束开发版，`pnpm dev` 单独起 vite，再带 `--autostart` 运行 exe；测完取消勾选或删掉 `Run` 里的 `Flashcard`（不然注册的是开发版路径）。`open_application` 会直接再起一个 exe，有单实例后只会叫出已有窗口
 - 开发版里 Ctrl+Shift+I 开 DevTools（要另外 `request_access` 授权 `msedgewebview2.exe`）；控制台默认禁止粘贴，查数据就临时加 `console.log` 看。热更新可能留下旧状态，看着不对先整页刷新（在 DevTools 里按 F5）
 
 ## 开发约定
