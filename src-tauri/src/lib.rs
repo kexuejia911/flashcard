@@ -1,6 +1,7 @@
 mod audio;
 mod db;
 mod ecdict;
+mod optimize;
 mod srs;
 mod transfer;
 
@@ -122,8 +123,16 @@ fn review_stats(
 }
 
 /// 给单词的某张卡打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
+/// `weights` 是自动优化出的 19 个参数（没有就用默认的），`retention` 是目标保持率。
 #[tauri::command]
-fn review_word(state: State<'_, AppState>, id: i64, card: u8, rating: u8) -> Result<Word, String> {
+fn review_word(
+    state: State<'_, AppState>,
+    id: i64,
+    card: u8,
+    rating: u8,
+    weights: Option<Vec<f64>>,
+    retention: f64,
+) -> Result<Word, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
     if !db::CARD_KINDS.contains(&card) {
         return Err(format!("无效的卡片类型：{card}"));
@@ -137,7 +146,8 @@ fn review_word(state: State<'_, AppState>, id: i64, card: u8, rating: u8) -> Res
     // 抖动的种子：同一个词、同一张卡、第几次复习，撤销后重新评分结果一样
     let reps = prev.map_or(0, |p| p.reps) as u64;
     let seed = (id as u64) << 24 ^ (card as u64) << 16 ^ reps;
-    let (next, due_in) = srs::schedule_fuzzed(prev, r, now, seed);
+    let params = srs::Params::new(weights.as_deref(), retention);
+    let (next, due_in) = srs::schedule_fuzzed(&params, prev, r, now, seed);
     db::save_review(&conn, id, card, &next, now + due_in, rating, now)
         .map_err(|e| e.to_string())?;
     db::get_word(&conn, id)
@@ -284,6 +294,31 @@ fn import_words(
         .map_err(|e| e.to_string())
 }
 
+/// 隔天以上的复习次数（自动优化 FSRS 参数要够 `optimize::MIN_REVIEWS` 次）
+#[tauri::command]
+fn fsrs_review_count(state: State<'_, AppState>) -> Result<usize, String> {
+    let histories = db::review_histories(&*state.conn()?).map_err(|e| e.to_string())?;
+    Ok(optimize::eligible_reviews(&histories))
+}
+
+/// 条件符合时用复习记录优化 FSRS 参数，不符合返回 None。`last_reviews` 是上次优化时用了多少次复习。
+/// 在后台线程里算，不卡界面
+#[tauri::command]
+async fn auto_optimize(
+    state: State<'_, AppState>,
+    last_reviews: Option<usize>,
+) -> Result<Option<optimize::Optimized>, String> {
+    let histories = db::review_histories(&*state.conn()?).map_err(|e| e.to_string())?;
+    if !optimize::should_optimize(optimize::eligible_reviews(&histories), last_reviews) {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || optimize::optimize(&histories))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 /// 开机自启动时带的命令行参数
 const AUTOSTART_ARG: &str = "--autostart";
 
@@ -368,7 +403,9 @@ pub fn run() {
             review_stats,
             export_words,
             import_words,
-            launched_at_login
+            launched_at_login,
+            fsrs_review_count,
+            auto_optimize
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

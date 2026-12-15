@@ -175,7 +175,72 @@ export const reviewStats = () =>
   invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60, cards: getCardKinds() });
 
 export const reviewWord = (id: number, card: CardKind, rating: 1 | 2 | 3 | 4) =>
-  invoke<Word>("review_word", { id, card, rating });
+  invoke<Word>("review_word", {
+    id,
+    card,
+    rating,
+    weights: getFsrsParams()?.weights ?? null,
+    retention: getRetention(),
+  });
+
+const RETENTION_KEY = "review.retention";
+export const DEFAULT_RETENTION = 0.9;
+export const RETENTION_MIN = 0.7;
+export const RETENTION_MAX = 0.97;
+
+/** 目标记住率：复习安排在大约还有这么大把握记得的时候 */
+export function getRetention(): number {
+  const n = Number(localStorage.getItem(RETENTION_KEY));
+  return localStorage.getItem(RETENTION_KEY) !== null && n >= RETENTION_MIN && n <= RETENTION_MAX
+    ? n
+    : DEFAULT_RETENTION;
+}
+export const setRetention = (r: number) => localStorage.setItem(RETENTION_KEY, String(r));
+
+/** 自动优化出的 FSRS 参数（Rust 的 optimize::Optimized + 优化时间） */
+export interface FsrsParams {
+  weights: number[];
+  /** 用了多少次隔天以上的复习 */
+  reviews: number;
+  lossBefore: number;
+  lossAfter: number;
+  /** 没比默认好时 weights 就是默认参数 */
+  improved: boolean;
+  /** 优化时间，毫秒 */
+  at: number;
+}
+
+const FSRS_KEY = "fsrs.params";
+/** 隔天以上的复习够这么多次才开始自动优化（和 Rust 的 optimize::MIN_REVIEWS 一致） */
+export const FSRS_MIN_REVIEWS = 400;
+
+export function getFsrsParams(): FsrsParams | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(FSRS_KEY) ?? "null");
+    return p && Array.isArray(p.weights) && p.weights.length === 19 ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+export const fsrsReviewCount = () => invoke<number>("fsrs_review_count");
+
+let optimizing = false;
+
+/** 条件符合时在后台用复习记录优化 FSRS 参数（Rust 判断条件），结果存起来。返回是否优化了 */
+export async function maybeOptimize(): Promise<boolean> {
+  if (optimizing) return false;
+  optimizing = true;
+  try {
+    const last = getFsrsParams();
+    const r = await invoke<Omit<FsrsParams, "at"> | null>("auto_optimize", { lastReviews: last?.reviews ?? null });
+    if (!r) return false;
+    localStorage.setItem(FSRS_KEY, JSON.stringify({ ...r, at: Date.now() }));
+    return true;
+  } finally {
+    optimizing = false;
+  }
+}
 
 /** 撤销这张卡最近一次评分，恢复成评分前的 `before`（复习页自己记着） */
 export function undoReview(before: Word, card: CardKind) {

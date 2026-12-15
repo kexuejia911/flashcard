@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import {
   CARD_KINDS,
+  DEFAULT_RETENTION,
+  FSRS_MIN_REVIEWS,
+  RETENTION_MAX,
+  RETENTION_MIN,
+  fsrsReviewCount,
+  getFsrsParams,
+  getRetention,
+  setRetention,
   CardKind,
   cardKindLabel,
   getAutoPlay,
@@ -33,6 +41,15 @@ export default function SettingsPage({
   const [onlineAudio, setOnlineAudioState] = useState(getOnlineAudio);
   const [kinds, setKinds] = useState<CardKind[]>(getCardKinds);
   const [shuffle, setShuffleState] = useState(getShuffle);
+  const [retention, setRetentionText] = useState(() => String(Math.round(getRetention() * 100)));
+  const fsrs = getFsrsParams();
+  // 隔天以上的复习次数：还没优化过时显示还差多少
+  const [fsrsCount, setFsrsCount] = useState<number | null>(null);
+  useEffect(() => {
+    fsrsReviewCount()
+      .then(setFsrsCount)
+      .catch(() => setFsrsCount(null));
+  }, []);
   const [trayOn, setTrayOnState] = useState(getTrayOn);
   const [remindOn, setRemindOnState] = useState(getRemindOn);
   // 开机自启动存在系统里，异步读；读出来之前不显示勾选状态
@@ -52,6 +69,12 @@ export default function SettingsPage({
     onChanged();
   }
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+
+  function changeRetention(v: string) {
+    setRetentionText(v);
+    const n = Number(v) / 100;
+    if (v.trim() !== "" && n >= RETENTION_MIN && n <= RETENTION_MAX) setRetention(n);
+  }
 
   function changeLimit(v: string) {
     setLimit(v);
@@ -154,6 +177,53 @@ export default function SettingsPage({
           />
           {t("每出现一张卡自动读一遍", "Read each card aloud when it appears")}
         </label>
+      </section>
+
+      <section className="stat-box">
+        <h3>{t("复习安排", "Scheduling")}</h3>
+        <label className="setting">
+          {t("目标记住率", "Target retention")}
+          <input
+            type="number"
+            min={RETENTION_MIN * 100}
+            max={RETENTION_MAX * 100}
+            value={retention}
+            onChange={(e) => changeRetention(e.target.value)}
+            onBlur={() => setRetentionText(String(Math.round(getRetention() * 100)))}
+          />
+          %
+        </label>
+        <p className="muted small">
+          {t(
+            `复习安排在大约还有这么大把握记得的时候，默认 ${DEFAULT_RETENTION * 100}%，可填 ${RETENTION_MIN * 100}–${RETENTION_MAX * 100}。调高复习更勤、记得更牢；调低复习次数少，但忘得多。只影响之后的安排，已经排好的日子不变。`,
+            `Reviews are scheduled for when you're about this likely to still remember. Default ${DEFAULT_RETENTION * 100}%, range ${RETENTION_MIN * 100}–${RETENTION_MAX * 100}. Higher means more frequent reviews and better recall; lower means fewer reviews but more forgetting. Only affects future scheduling.`,
+          )}
+        </p>
+        <p className="setting">
+          {fsrs?.improved
+            ? t(
+                `记忆参数：已按你的 ${fsrs.reviews} 次复习自动优化（${new Date(fsrs.at).toLocaleDateString()}）`,
+                `Memory model: tuned to your ${fsrs.reviews} reviews (${new Date(fsrs.at).toLocaleDateString()})`,
+              )
+            : fsrs
+              ? t(
+                  `记忆参数：按你的 ${fsrs.reviews} 次复习试过优化，默认参数已经最合适`,
+                  `Memory model: checked against your ${fsrs.reviews} reviews; the defaults fit best`,
+                )
+              : t("记忆参数：默认", "Memory model: default")}
+        </p>
+        <p className="muted small">
+          {t(
+            `软件会用你自己的复习记录自动调整记忆参数，让安排更贴合你记单词的快慢。隔天以上的复习满 ${FSRS_MIN_REVIEWS} 次时第一次调整，之后每多 20% 再调一次。`,
+            `The app tunes its memory model to your own review history, so scheduling fits how fast you learn and forget. It first tunes after ${FSRS_MIN_REVIEWS} reviews made a day or more apart, then again each time that grows by 20%.`,
+          )}
+          {!fsrs &&
+            fsrsCount !== null &&
+            t(
+              `现在有 ${fsrsCount} 次，还差 ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} 次。`,
+              ` You have ${fsrsCount}; ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} to go.`,
+            )}
+        </p>
       </section>
 
       <section className="stat-box">

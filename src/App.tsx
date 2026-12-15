@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { reviewQueue, setReviewScope } from "./api";
+import { maybeOptimize, reviewQueue, setReviewScope } from "./api";
 import BooksPage from "./Books";
 import { Lang, getLang, setLang, t } from "./i18n";
 import Review from "./Review";
@@ -64,6 +64,14 @@ function App() {
     const timer = setInterval(refreshCount, 60_000);
     return () => clearInterval(timer);
   }, [refreshCount]);
+
+  // 启动时和之后每 6 小时看一次要不要用复习记录优化 FSRS 参数（条件在 Rust 里判断，在后台算）
+  useEffect(() => {
+    const run = () => void maybeOptimize().catch((e) => console.error("优化 FSRS 参数失败", e));
+    run();
+    const timer = setInterval(run, 6 * 3600_000);
+    return () => clearInterval(timer);
+  }, []);
 
   return (
     <div className="shell">

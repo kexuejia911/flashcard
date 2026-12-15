@@ -8,7 +8,8 @@
 //! 删单词本只删单词本和关系，单词留着。
 
 use crate::ecdict;
-use crate::srs::{Phase, SrsState};
+use crate::optimize::History;
+use crate::srs::{Phase, Rating, SrsState};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1103,6 +1104,55 @@ fn write_state(
 }
 
 /// 保存一次复习：更新这张卡的调度状态并记一条日志。
+/// 每张卡按时间排好的复习记录，给优化 FSRS 参数用。
+/// 记录不全的卡（比如从备份导入的：进度里的复习次数比记录多）跳过，免得从中间开始重放算错
+pub fn review_histories(conn: &Connection) -> rusqlite::Result<Vec<History>> {
+    let mut reps = std::collections::HashMap::new();
+    let mut stmt = conn.prepare("SELECT word_id, card, reps FROM review_state")?;
+    for row in stmt.query_map([], |r| {
+        Ok((
+            (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?),
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (k, v) = row?;
+        reps.insert(k, v);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT word_id, card, reviewed_at, rating FROM review_log
+         ORDER BY word_id, card, reviewed_at, id",
+    )?;
+    let mut out: Vec<History> = Vec::new();
+    let mut cur: Option<((i64, i64), History)> = None;
+    let finish = |cur: Option<((i64, i64), History)>, out: &mut Vec<History>| {
+        if let Some((k, h)) = cur
+            && reps.get(&k).is_none_or(|&r| r <= h.len() as i64)
+        {
+            out.push(h);
+        }
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?),
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (k, at, rating) = row?;
+        let Some(rating) = Rating::from_u8(rating as u8) else {
+            continue;
+        };
+        if cur.as_ref().is_none_or(|(ck, _)| *ck != k) {
+            finish(cur.take(), &mut out);
+            cur = Some((k, Vec::new()));
+        }
+        cur.as_mut().unwrap().1.push((at, rating));
+    }
+    finish(cur, &mut out);
+    Ok(out)
+}
+
 pub fn save_review(
     conn: &Connection,
     word_id: i64,
@@ -1271,6 +1321,52 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn review_histories_groups_cards_and_skips_incomplete() {
+        let c = mem();
+        let a = add_word(&c, "apple", "", "").unwrap();
+        let b = add_word(&c, "cat", "", "").unwrap();
+        // apple 卡 0：两次复习，进度里也是 2 次
+        save_review(&c, a.id, 0, &state(1), 100, 3, 10).unwrap();
+        save_review(
+            &c,
+            a.id,
+            0,
+            &SrsState {
+                reps: 2,
+                ..state(3)
+            },
+            200,
+            1,
+            20,
+        )
+        .unwrap();
+        // apple 卡 1：一次
+        save_review(&c, a.id, 1, &state(1), 100, 4, 15).unwrap();
+        // cat：进度说复习过 5 次，记录只有 1 条（导入的），跳过
+        save_review(
+            &c,
+            b.id,
+            0,
+            &SrsState {
+                reps: 5,
+                ..state(3)
+            },
+            100,
+            3,
+            30,
+        )
+        .unwrap();
+        let h = review_histories(&c).unwrap();
+        assert_eq!(
+            h,
+            vec![
+                vec![(10, Rating::Good), (20, Rating::Again)],
+                vec![(15, Rating::Easy)],
+            ]
+        );
     }
 
     fn state(interval_days: i64) -> SrsState {

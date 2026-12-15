@@ -4,7 +4,8 @@
 //! - 稳定性 S（天）：记忆保持率从 100% 掉到 90% 需要的天数
 //! - 难度 D（1–10）：越难，S 每次涨得越慢
 //!
-//! 目标保持率 90%，所以毕业后的间隔 ≈ S 天，每次都按当前 S、D 和实际间隔现算，没有固定天数。
+//! 默认目标保持率 90%（可调），这时毕业后的间隔 ≈ S 天，每次都按当前 S、D 和实际间隔现算，没有固定天数。
+//! 19 个参数默认用 FSRS-5 的默认值，可以用自己的复习记录优化（见 `optimize.rs`），由调用方通过 [`Params`] 传入。
 //!
 //! 和 py-fsrs / Anki 一样分阶段：
 //! - 学习中：新词先走学习步骤（1 分钟、10 分钟），当天反复几遍，走完才"毕业"按天安排；选「简单」直接毕业
@@ -27,15 +28,83 @@ pub const RELEARNING_STEPS: [i64; 1] = [10 * 60];
 const MAX_INTERVAL_DAYS: i64 = 36_500;
 
 /// FSRS-5 默认参数
-const W: [f64; 19] = [
+pub const DEFAULT_W: [f64; 19] = [
     0.40255, 1.18385, 3.173, 15.69105, 7.1949, 0.5345, 1.4604, 0.0046, 1.54575, 0.1192, 1.01925,
     1.9395, 0.11, 0.29605, 2.2698, 0.2315, 2.9898, 0.51655, 0.6621,
 ];
 const DECAY: f64 = -0.5;
 /// 使 R(S, S) = 90% 的系数：0.9^(1/DECAY) - 1
 const FACTOR: f64 = 19.0 / 81.0;
-/// 目标保持率
-const RETENTION: f64 = 0.9;
+/// 默认目标保持率
+pub const DEFAULT_RETENTION: f64 = 0.9;
+/// 目标保持率允许的范围
+pub const RETENTION_RANGE: (f64, f64) = (0.7, 0.97);
+
+/// 每个参数允许的范围（和 fsrs-rs 对 FSRS-5 的限制一致），优化后、传入时都夹在这里面
+pub const W_BOUNDS: [(f64, f64); 19] = [
+    (0.01, 100.0),
+    (0.01, 100.0),
+    (0.01, 100.0),
+    (0.01, 100.0),
+    (1.0, 10.0),
+    (0.001, 4.0),
+    (0.001, 4.0),
+    (0.001, 0.75),
+    (0.0, 4.5),
+    (0.0, 0.8),
+    (0.001, 3.5),
+    (0.001, 5.0),
+    (0.001, 0.25),
+    (0.001, 0.9),
+    (0.0, 4.0),
+    (0.0, 1.0),
+    (1.0, 6.0),
+    (0.0, 2.0),
+    (0.0, 2.0),
+];
+
+/// 把参数夹到允许范围里，四个初始稳定性保持 重来 ≤ 困难 ≤ 良好 ≤ 简单
+pub fn clip_weights(w: &mut [f64; 19]) {
+    for (x, &(lo, hi)) in w.iter_mut().zip(W_BOUNDS.iter()) {
+        *x = if x.is_finite() { x.clamp(lo, hi) } else { lo };
+    }
+    for i in 1..4 {
+        w[i] = w[i].max(w[i - 1]);
+    }
+}
+
+/// 调度用的参数：19 个权重 + 目标保持率
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Params {
+    pub w: [f64; 19],
+    pub retention: f64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            w: DEFAULT_W,
+            retention: DEFAULT_RETENTION,
+        }
+    }
+}
+
+impl Params {
+    /// 由前端传来的设置得到参数：权重不是 19 个就用默认的；都夹到允许范围里
+    pub fn new(weights: Option<&[f64]>, retention: f64) -> Params {
+        let mut w = DEFAULT_W;
+        if let Some(ws) = weights.filter(|ws| ws.len() == 19) {
+            w.copy_from_slice(ws);
+            clip_weights(&mut w);
+        }
+        let retention = if retention.is_finite() {
+            retention.clamp(RETENTION_RANGE.0, RETENTION_RANGE.1)
+        } else {
+            DEFAULT_RETENTION
+        };
+        Params { w, retention }
+    }
+}
 
 /// 学习阶段（存数据库时用数字 1/2/3）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,35 +174,35 @@ fn clamp_d(d: f64) -> f64 {
     d.clamp(1.0, 10.0)
 }
 
-fn init_stability(r: Rating) -> f64 {
-    W[r as usize - 1]
+fn init_stability(w: &[f64; 19], r: Rating) -> f64 {
+    w[r as usize - 1]
 }
 
-fn init_difficulty(r: Rating) -> f64 {
-    W[4] - (W[5] * (r.g() - 1.0)).exp() + 1.0
+fn init_difficulty(w: &[f64; 19], r: Rating) -> f64 {
+    w[4] - (w[5] * (r.g() - 1.0)).exp() + 1.0
 }
 
-fn next_difficulty(d: f64, r: Rating) -> f64 {
-    let delta = -W[6] * (r.g() - 3.0);
+fn next_difficulty(w: &[f64; 19], d: f64, r: Rating) -> f64 {
+    let delta = -w[6] * (r.g() - 3.0);
     let damped = d + delta * (10.0 - d) / 9.0;
     // 向"简单"的初始难度回归一点，避免难度只升不降
-    clamp_d(W[7] * init_difficulty(Rating::Easy) + (1.0 - W[7]) * damped)
+    clamp_d(w[7] * init_difficulty(w, Rating::Easy) + (1.0 - w[7]) * damped)
 }
 
-fn recall_stability(d: f64, s: f64, r: f64, rating: Rating) -> f64 {
-    let hard = if rating == Rating::Hard { W[15] } else { 1.0 };
-    let easy = if rating == Rating::Easy { W[16] } else { 1.0 };
-    s * (W[8].exp() * (11.0 - d) * s.powf(-W[9]) * ((W[10] * (1.0 - r)).exp() - 1.0) * hard * easy
+fn recall_stability(w: &[f64; 19], d: f64, s: f64, r: f64, rating: Rating) -> f64 {
+    let hard = if rating == Rating::Hard { w[15] } else { 1.0 };
+    let easy = if rating == Rating::Easy { w[16] } else { 1.0 };
+    s * (w[8].exp() * (11.0 - d) * s.powf(-w[9]) * ((w[10] * (1.0 - r)).exp() - 1.0) * hard * easy
         + 1.0)
 }
 
-fn forget_stability(d: f64, s: f64, r: f64) -> f64 {
-    let sf = W[11] * d.powf(-W[12]) * ((s + 1.0).powf(W[13]) - 1.0) * (W[14] * (1.0 - r)).exp();
+fn forget_stability(w: &[f64; 19], d: f64, s: f64, r: f64) -> f64 {
+    let sf = w[11] * d.powf(-w[12]) * ((s + 1.0).powf(w[13]) - 1.0) * (w[14] * (1.0 - r)).exp();
     sf.min(s)
 }
 
-fn short_term_stability(s: f64, rating: Rating) -> f64 {
-    let next = s * (W[17] * (rating.g() - 3.0 + W[18])).exp();
+fn short_term_stability(w: &[f64; 19], s: f64, rating: Rating) -> f64 {
+    let next = s * (w[17] * (rating.g() - 3.0 + w[18])).exp();
     // 当天再答对，稳定性不该下降
     if rating >= Rating::Good {
         next.max(s)
@@ -142,9 +211,9 @@ fn short_term_stability(s: f64, rating: Rating) -> f64 {
     }
 }
 
-/// 稳定性对应的间隔（天）
-fn interval_for(s: f64) -> i64 {
-    let days = s / FACTOR * (RETENTION.powf(1.0 / DECAY) - 1.0);
+/// 稳定性对应的间隔（天）：过多少天记得的概率降到目标保持率
+fn interval_for(s: f64, retention: f64) -> i64 {
+    let days = s / FACTOR * (retention.powf(1.0 / DECAY) - 1.0);
     (days.round() as i64).clamp(1, MAX_INTERVAL_DAYS)
 }
 
@@ -179,31 +248,42 @@ pub fn fuzz_days(days: i64, u: f64) -> i64 {
     (lo + (u * (hi - lo + 1) as f64).floor() as i64).min(hi)
 }
 
-/// 某个评分之后的 (稳定性, 难度)
-fn memory_after(prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64) {
-    let Some(p) = prev else {
-        return (init_stability(rating), clamp_d(init_difficulty(rating)));
+/// 记忆状态：(稳定性, 难度, 上次复习时间)
+pub type Memory = (f64, f64, i64);
+
+/// 某个评分之后的 (稳定性, 难度)。`prev` 是这张卡上次的记忆状态，没有就是第一次复习
+pub fn next_memory(w: &[f64; 19], prev: Option<Memory>, rating: Rating, now: i64) -> (f64, f64) {
+    let Some((stability, difficulty, last_review)) = prev else {
+        return (
+            init_stability(w, rating),
+            clamp_d(init_difficulty(w, rating)),
+        );
     };
-    let elapsed = (now - p.last_review).max(0) as f64 / DAY as f64;
-    let d = next_difficulty(p.difficulty, rating);
+    let elapsed = (now - last_review).max(0) as f64 / DAY as f64;
+    let d = next_difficulty(w, difficulty, rating);
     let s = if elapsed < 1.0 {
-        short_term_stability(p.stability, rating)
+        short_term_stability(w, stability, rating)
     } else {
-        let r = retrievability(elapsed, p.stability);
+        let r = retrievability(elapsed, stability);
         if rating == Rating::Again {
-            forget_stability(p.difficulty, p.stability, r)
+            forget_stability(w, difficulty, stability, r)
         } else {
-            recall_stability(p.difficulty, p.stability, r, rating)
+            recall_stability(w, difficulty, stability, r, rating)
         }
     };
     (s.max(0.01), d)
 }
 
+fn memory_after(p: &Params, prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64) {
+    let prev = prev.map(|s| (s.stability, s.difficulty, s.last_review));
+    next_memory(&p.w, prev, rating, now)
+}
+
 /// 复习阶段三档"答对"各自的间隔（天），保证 困难 < 良好 < 简单。
 /// 三档用同一个随机数抖动，抖完再保证一次递增
-fn review_intervals(prev: Option<&SrsState>, now: i64, u: Option<f64>) -> [i64; 3] {
+fn review_intervals(p: &Params, prev: Option<&SrsState>, now: i64, u: Option<f64>) -> [i64; 3] {
     let i = |r| {
-        let days = interval_for(memory_after(prev, r, now).0);
+        let days = interval_for(memory_after(p, prev, r, now).0, p.retention);
         u.map_or(days, |u| fuzz_days(days, u))
     };
     let hard = i(Rating::Hard);
@@ -234,35 +314,37 @@ fn step_next(steps: &[i64], step: usize, rating: Rating) -> Option<(usize, i64)>
 /// 根据评分算出新状态，以及距现在多少秒后到期。不加抖动，只在单测里用。
 #[cfg(test)]
 pub fn schedule(prev: Option<&SrsState>, rating: Rating, now: i64) -> (SrsState, i64) {
-    schedule_with(prev, rating, now, None)
+    schedule_with(&Params::default(), prev, rating, now, None)
 }
 
 /// 根据评分算出新状态，以及距现在多少秒后到期；按天的间隔加抖动，`seed` 决定抖多少
 pub fn schedule_fuzzed(
+    p: &Params,
     prev: Option<&SrsState>,
     rating: Rating,
     now: i64,
     seed: u64,
 ) -> (SrsState, i64) {
-    schedule_with(prev, rating, now, Some(unit_random(seed)))
+    schedule_with(p, prev, rating, now, Some(unit_random(seed)))
 }
 
 fn schedule_with(
+    p: &Params,
     prev: Option<&SrsState>,
     rating: Rating,
     now: i64,
     u: Option<f64>,
 ) -> (SrsState, i64) {
     let fuzz = |days: i64| u.map_or(days, |u| fuzz_days(days, u));
-    let (stability, difficulty) = memory_after(prev, rating, now);
-    let phase = prev.map_or(Phase::Learning, |p| p.phase);
-    let step = prev.map_or(0, |p| p.step.max(0) as usize);
+    let (stability, difficulty) = memory_after(p, prev, rating, now);
+    let phase = prev.map_or(Phase::Learning, |s| s.phase);
+    let step = prev.map_or(0, |s| s.step.max(0) as usize);
 
     let (phase, step, interval_days, due_in) = match phase {
         Phase::Review => match rating {
             Rating::Again => (Phase::Relearning, 0, 0, RELEARNING_STEPS[0]),
             r => {
-                let days = review_intervals(prev, now, u)[r as usize - 2];
+                let days = review_intervals(p, prev, now, u)[r as usize - 2];
                 (Phase::Review, 0, days, days * DAY)
             }
         },
@@ -276,9 +358,10 @@ fn schedule_with(
                 Some((step, secs)) => (phase, step, 0, secs),
                 None => {
                     // 毕业：按稳定性定间隔；选简单时至少比选良好毕业多 1 天
-                    let mut days = fuzz(interval_for(stability));
+                    let mut days = fuzz(interval_for(stability, p.retention));
                     if rating == Rating::Easy {
-                        let good = fuzz(interval_for(memory_after(prev, Rating::Good, now).0));
+                        let good = memory_after(p, prev, Rating::Good, now).0;
+                        let good = fuzz(interval_for(good, p.retention));
                         days = days.max(good + 1).min(MAX_INTERVAL_DAYS);
                     }
                     (Phase::Review, 0, days, days * DAY)
@@ -286,12 +369,12 @@ fn schedule_with(
             }
         }
     };
-    let lapsed = prev.is_some_and(|p| p.phase == Phase::Review) && rating == Rating::Again;
+    let lapsed = prev.is_some_and(|s| s.phase == Phase::Review) && rating == Rating::Again;
     let next = SrsState {
         phase,
         step: step as i64,
-        reps: prev.map_or(0, |p| p.reps) + 1,
-        lapses: prev.map_or(0, |p| p.lapses) + lapsed as i64,
+        reps: prev.map_or(0, |s| s.reps) + 1,
+        lapses: prev.map_or(0, |s| s.lapses) + lapsed as i64,
         stability,
         difficulty,
         interval_days,
@@ -341,7 +424,7 @@ mod tests {
     #[test]
     fn retention_is_90_percent_after_s_days() {
         assert!((retrievability(7.0, 7.0) - 0.9).abs() < 1e-9);
-        assert_eq!(interval_for(7.4), 7);
+        assert_eq!(interval_for(7.4, DEFAULT_RETENTION), 7);
     }
 
     #[test]
@@ -349,7 +432,7 @@ mod tests {
         let p = previews(None, T0);
         // 重来 1 分钟、困难 5.5 分钟、良好 10 分钟（进入第 2 步），简单直接毕业（按初始稳定性算）
         assert_eq!(&p[..3], &[MIN, 330, 10 * MIN]);
-        assert_eq!(p[3], days(interval_for(W[3])));
+        assert_eq!(p[3], days(interval_for(DEFAULT_W[3], DEFAULT_RETENTION)));
 
         let (s1, due) = schedule(None, Rating::Good, T0);
         assert_eq!(
@@ -362,7 +445,7 @@ mod tests {
         let (s2, due) = schedule(Some(&s1), Rating::Good, T0 + 10 * MIN);
         assert_eq!(s2.phase, Phase::Review);
         assert!(s2.stability > s1.stability);
-        assert_eq!(due, days(interval_for(s2.stability)));
+        assert_eq!(due, days(interval_for(s2.stability, DEFAULT_RETENTION)));
         assert_eq!((s2.reps, s2.lapses), (2, 0));
     }
 
@@ -448,7 +531,9 @@ mod tests {
                 );
                 // 加了抖动也一样
                 for seed in 0..20 {
-                    let p = Rating::ALL.map(|r| schedule_fuzzed(st.as_ref(), r, T0 + late, seed).1);
+                    let p = Rating::ALL.map(|r| {
+                        schedule_fuzzed(&Params::default(), st.as_ref(), r, T0 + late, seed).1
+                    });
                     assert!(
                         p[0] < p[1] && p[1] < p[2] && p[2] < p[3],
                         "{p:?} {st:?} late={late} seed={seed}"
@@ -515,10 +600,10 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for seed in 0..200 {
             let fuzzed: Vec<i64> = Rating::ALL
-                .map(|r| schedule_fuzzed(Some(&st), r, now, seed).1)
+                .map(|r| schedule_fuzzed(&Params::default(), Some(&st), r, now, seed).1)
                 .to_vec();
             assert!(fuzzed.windows(2).all(|w| w[0] < w[1]), "{fuzzed:?}");
-            let good = schedule_fuzzed(Some(&st), Rating::Good, now, seed).0;
+            let good = schedule_fuzzed(&Params::default(), Some(&st), Rating::Good, now, seed).0;
             assert_eq!(good.interval_days * DAY, fuzzed[2]);
             assert!(
                 (good.interval_days - plain).abs() <= 1 + plain / 10,
@@ -530,12 +615,12 @@ mod tests {
         assert!(seen.len() >= 3, "{seen:?}");
         // 同样的种子结果一样
         assert_eq!(
-            schedule_fuzzed(Some(&st), Rating::Good, now, 7),
-            schedule_fuzzed(Some(&st), Rating::Good, now, 7)
+            schedule_fuzzed(&Params::default(), Some(&st), Rating::Good, now, 7),
+            schedule_fuzzed(&Params::default(), Some(&st), Rating::Good, now, 7)
         );
         // 学习步骤里（按分钟）不抖
         assert_eq!(
-            schedule_fuzzed(None, Rating::Good, T0, 7),
+            schedule_fuzzed(&Params::default(), None, Rating::Good, T0, 7),
             schedule(None, Rating::Good, T0)
         );
     }

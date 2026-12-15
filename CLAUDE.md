@@ -39,8 +39,8 @@
 
 - `src-tauri/src/db.rs`：建表、查词库（`dict_entry` / `suggest` / `require_in_dict`）、单词和单词本的增删改查、发音缓存、复习队列、统计、导入。函数只依赖 `&Connection`；单测用内存库 + 内存词库（`mem()` 里 `ATTACH ':memory:'` 再用 `ECDICT_SCHEMA` 建表）
 - `src-tauri/src/ecdict.rs`：整理词库内容的纯函数：`format()` 中文释义（只留词性行、每行最多 4 个义项、`a.`→`adj.`、`ad.`→`adv.`、vt./vi. 合成 v.）、`format_en()` 英文释义（词性写法统一、同词性合一行、最多 3 个义项、续行接上、`>` 开头的例子丢掉）、`phonetic()`（`'`→`ˈ`）、`edit_distance()`（含相邻对调）
-- `src-tauri/src/srs.rs`：FSRS 调度纯函数；`audio.rs`：下载有道发音；`transfer.rs`：JSON 备份、CSV 读写、GBK 识别的纯函数
-- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words / launched_at_login`），启动时建表、挂载词库。窗口配置是 `visible: false`，普通启动由 Rust 在 setup 里显示，开机自启动（带 `--autostart`）时交给前端：开了托盘就不显示，没开就最小化
+- `src-tauri/src/srs.rs`：FSRS 调度纯函数（参数由调用方用 `Params` 传入）；`optimize.rs`：用复习记录优化 FSRS 参数的纯函数；`audio.rs`：下载有道发音；`transfer.rs`：JSON 备份、CSV 读写、GBK 识别的纯函数
+- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words / launched_at_login / fsrs_review_count / auto_optimize`），启动时建表、挂载词库。窗口配置是 `visible: false`，普通启动由 Rust 在 setup 里显示，开机自启动（带 `--autostart`）时交给前端：开了托盘就不显示，没开就最小化
 - `scripts/build_ecdict.py`：下载 ECDICT 固定提交的 CSV（缓存在 `.cache/ecdict/`），生成 `ecdict` 表，只用标准库；表结构和 `db::ECDICT_SCHEMA` 一致
 - `src/api.ts`：前端调用封装、播放（`get_audio` 拿 mp3 字节转 Blob，失败用系统语音）、localStorage 设置、状态判断、时间格式化、搜索
 - `src/tray.ts`：托盘（菜单「打开 / 退出」，退出用 `destroy()` 绕过关窗口拦截；页面刷新后菜单回调失效，所以每次都删了重建，排队做）、关窗口时缩到托盘（`onCloseRequested`）、开机自启动、复习提醒 `onDueCount`。App 每分钟和每次换页重算今天要复习的卡数，交给 `onDueCount`：更新托盘提示；窗口在前台（可见、没最小化、有焦点）记为今天已看到；否则开了提醒、今天还没提醒过（或者卡数从 0 变成大于 0）就发通知
@@ -52,7 +52,7 @@
 - `src/Books.tsx`：单词本页（新建、改名、删除、加词、点名字跳单词页、点「复习」设好范围直接开始）。删掉的正好是复习范围时退回全部
 - `src/Settings.tsx`（设置页，下面嵌 `Transfer.tsx` 导入导出面板，用 `@tauri-apps/plugin-dialog` 选文件）、`src/Stats.tsx`（统计页，CSS 柱状图，没用图表库）
 
-localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`remind.enabled`（默认开）、`tray.enabled`（默认关）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
+localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`review.retention`（目标记住率 0.7–0.97，默认 0.9）、`fsrs.params`（自动优化的结果 JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`，没有就用默认参数）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
 
 ## 数据模型
 
@@ -80,7 +80,9 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 复习调度
 
-- 自己实现的 FSRS-5（没用 crate），默认 19 个参数，目标保持率 90%（间隔 ≈ 稳定性 S 天）
+- 自己实现的 FSRS-5（没用 crate），默认 19 个参数，默认目标保持率 90%（这时间隔 ≈ 稳定性 S 天）。评分时前端把 `fsrs.params` 的权重和 `review.retention` 传给 `review_word`，Rust 用 `srs::Params::new` 夹到 `W_BOUNDS`（和 fsrs-rs 对 FSRS-5 的限制一致）和 `RETENTION_RANGE` 里；改目标记住率只影响之后的安排
+- 自动优化参数（用户决定不要按钮）：`optimize::should_optimize`——隔天以上的复习（`eligible_reviews`，相邻两次相隔 ≥ 1 天的次数）满 `MIN_REVIEWS`（400）次且从没优化过，或比上次优化时多 20%（至少 100 次）。前端启动时和每 6 小时调一次 `auto_optimize(lastReviews)`，Rust 判断条件、在 `spawn_blocking` 里算，结果前端存 `fsrs.params`（没比默认好就存默认参数和次数，免得每次重算）。数据来自 `db::review_histories`：按 (词, 卡) 分组按时间排，进度里 `reps` 比记录多的卡（导入的）跳过；所有卡片类型一起用
+- 优化算法 `optimize::optimize`：按时间重放每张卡（`srs::next_memory`，和调度用的同一套公式），隔天以上的复习算预测 R 和实际（重来 = 忘了）的对数损失；目标 = 平均损失 + 往默认参数拉的惩罚（`PRIOR_STRENGTH`，记录越多越轻）。Adam 300 步，在「参数 / 尺度」上做，梯度用中心差分，每步 `clip_weights`（还保证四个初始稳定性递增），取目标最小的；单测用按已知参数模拟的复习记录检查能学回来。开发版（debug）1000 次左右的复习几秒算完
 - `phase` 与 py-fsrs 一致：学习中（步骤 1 分钟、10 分钟）→ 复习（按天）→ 选重来进重新学习（10 分钟）→ 回到复习。困难在第一步取前两步平均；简单直接毕业
 - 隔天以上用标准公式（依赖 `last_review` 实际天数），同一天再复习用短期公式，所以调度要传 `now`。只有复习阶段选重来才计 `lapses`；四个按钮间隔严格递增，上限 100 年
 - 抖动（fuzz）：`lib.rs` 用 `srs::schedule_fuzzed`，按天的间隔照 py-fsrs 的幅度抖（`fuzz_days`：不到 2.5 天不抖，幅度 1 天 + 2.5–7 天那段 15% + 7–20 天那段 10% + 20 天以上 5%，至少 2 天）。随机数由种子 `(单词 id, 卡片类型, 评分前 reps)` 经 splitmix64 得到，确定性，撤销后重评结果一样；三档答对用同一个随机数，抖完再保证递增。不抖的 `srs::schedule` 和 `srs::previews` 只在单测里用
@@ -99,9 +101,8 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 待做（大致顺序）
 
-1. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-2. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
-3. 图片（用户暂时不要）
+1. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
+2. 图片（用户暂时不要）
 
 ## 常用命令
 
@@ -122,6 +123,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 - Bash 里跑 Python 读写中文用 `python -I`，脚本里 `sys.stdout.reconfigure(encoding="utf-8")`。Bash 工具会把 heredoc 里的 `\\` 变成 `\`（`"\u0000"` 会变成真的 NUL），带反斜杠的替换脚本先写成文件再跑
 - computer-use 实测：`request_access` 传 exe 完整路径（开发版 `E:\flashcard\src-tauri\target\debug\flashcard.exe`，打包版在 `target\release\`）。窗口默认 960×760 居中。关开发版要点窗口的 ×，直接杀进程 localStorage 可能来不及写盘
 - 开发版的系统通知显示成「Windows PowerShell」发的（通知插件只给安装版设 AppUserModelID）。这台电脑的 Windows 通知总开关是关的（`HKCU\...\PushNotifications\ToastEnabled = 0`），通知测不到。测开机自启动：结束开发版，`pnpm dev` 单独起 vite，再带 `--autostart` 运行 exe；测完取消勾选或删掉 `Run` 里的 `Flashcard`（不然注册的是开发版路径）。`open_application` 会直接再起一个 exe，有单实例后只会叫出已有窗口
+- 测自动优化：真实库的复习记录不够，测试库（快照后）里临时插一批模拟的 `review_log`（用不存在的 word_id 就行），测完除了恢复库，还要在 DevTools 的「应用程序 → 本地存储」里删掉 `fsrs.params`（控制台不让粘贴，`type` 会走剪贴板被拦）。设置页「提醒」那几行整行都是 label，点空白处会勾上开机自启动
 - 开发版里 Ctrl+Shift+I 开 DevTools（要另外 `request_access` 授权 `msedgewebview2.exe`）；控制台默认禁止粘贴，查数据就临时加 `console.log` 看。热更新可能留下旧状态，看着不对先整页刷新（在 DevTools 里按 F5）
 
 ## 开发约定
