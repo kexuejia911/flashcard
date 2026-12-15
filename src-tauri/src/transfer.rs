@@ -19,6 +19,7 @@ pub struct Entry {
     pub word: String,
     pub pos: String,
     pub meaning: String,
+    pub meaning_en: String,
     pub example: String,
     pub example_zh: String,
     pub note: String,
@@ -75,6 +76,7 @@ impl From<&Word> for Entry {
             word: w.word.clone(),
             pos: w.pos.clone(),
             meaning: w.meaning.clone(),
+            meaning_en: w.meaning_en.clone(),
             example: w.example.clone(),
             example_zh: w.example_zh.clone(),
             note: w.note.clone(),
@@ -130,7 +132,15 @@ pub fn parse_json(text: &str) -> Result<Vec<Entry>, String> {
 
 // ---------- CSV ----------
 
-const CSV_HEADERS: [&str; 6] = ["单词", "词性", "中文释义", "英文例句", "例句翻译", "备注"];
+const CSV_HEADERS: [&str; 7] = [
+    "单词",
+    "词性",
+    "中文释义",
+    "英文释义",
+    "英文例句",
+    "例句翻译",
+    "备注",
+];
 
 pub fn to_csv(words: &[Word]) -> Vec<u8> {
     let mut out = "\u{feff}".as_bytes().to_vec(); // BOM，让 Excel 认出 UTF-8
@@ -144,6 +154,7 @@ pub fn to_csv(words: &[Word]) -> Vec<u8> {
                 &word.word,
                 &word.pos,
                 &word.meaning,
+                &word.meaning_en,
                 &word.example,
                 &word.example_zh,
                 &word.note,
@@ -169,6 +180,7 @@ enum Col {
     Word,
     Pos,
     Meaning,
+    MeaningEn,
     Example,
     ExampleZh,
     Note,
@@ -179,7 +191,8 @@ fn header_col(name: &str) -> Option<Col> {
     Some(match n.as_str() {
         "word" | "单词" | "英文" | "英文单词" => Col::Word,
         "pos" | "词性" => Col::Pos,
-        "meaning" | "definition" | "释义" | "中文释义" | "中文" | "意思" => Col::Meaning,
+        "meaning" | "释义" | "中文释义" | "中文" | "意思" => Col::Meaning,
+        "meaningen" | "definition" | "英文释义" | "英英释义" => Col::MeaningEn,
         "example" | "例句" | "英文例句" => Col::Example,
         "examplezh" | "例句翻译" | "例句中文" => Col::ExampleZh,
         "note" | "notes" | "备注" => Col::Note,
@@ -232,6 +245,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<Entry>, String> {
                     Col::Word => &mut e.word,
                     Col::Pos => &mut e.pos,
                     Col::Meaning => &mut e.meaning,
+                    Col::MeaningEn => &mut e.meaning_en,
                     Col::Example => &mut e.example,
                     Col::ExampleZh => &mut e.example_zh,
                     Col::Note => &mut e.note,
@@ -266,6 +280,7 @@ mod tests {
             word: w.into(),
             pos: "n.".into(),
             note: "备注, 带逗号".into(),
+            meaning_en: "n. a red fruit".into(),
             meaning: "n. 苹果\nn. 苹果树".into(),
             example: "He said \"apple\".".into(),
             example_zh: "他说“苹果”。".into(),
@@ -330,6 +345,7 @@ mod tests {
         let e = &entries[0];
         assert_eq!(e.word, "apple");
         assert_eq!(e.meaning, "n. 苹果\nn. 苹果树");
+        assert_eq!(e.meaning_en, "n. a red fruit");
         assert_eq!(e.example, "He said \"apple\".");
         assert_eq!(e.note, "备注, 带逗号");
     }

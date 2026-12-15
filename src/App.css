@@ -70,6 +70,37 @@ body {
   gap: 4px;
 }
 
+/* 分段选择按钮（释义中 / 英、界面语言） */
+.seg-switch {
+  display: inline-flex;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.seg-switch button {
+  background: transparent;
+  color: #6b7280;
+  border-radius: 0;
+  padding: 3px 9px;
+  font-size: 13px;
+}
+
+.seg-switch button:hover:not(:disabled):not(.active) {
+  background: #f3f4f6;
+  color: #1f2328;
+}
+
+.seg-switch button.active {
+  background: #4f6bed;
+  color: #fff;
+}
+
+.meaning-fallback {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
 .tabs .tab {
   background: transparent;
   color: #6b7280;
@@ -163,10 +194,6 @@ button:disabled {
 
 .word-input {
   flex: 2;
-}
-
-.pos-input {
-  width: 80px;
 }
 
 .note-input {
@@ -312,14 +339,6 @@ kbd {
 
 .review-bar b {
   color: #1f2328;
-}
-
-.auto-play {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  user-select: none;
 }
 
 .card {
@@ -562,7 +581,8 @@ kbd {
   flex: 1;
 }
 
-.edit-form label {
+.edit-form label,
+.edit-form .field {
   display: grid;
   grid-template-columns: 64px 1fr;
   align-items: start;
@@ -577,8 +597,24 @@ kbd {
   line-height: 1.5;
 }
 
-.edit-form label {
+.edit-form label,
+.edit-form .field {
   line-height: 36px;
+}
+
+/* 词性点选 */
+.pos-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 5px;
+  line-height: normal;
+}
+
+.pos-picker .chip.active {
+  background: #4f6bed;
+  border-color: #4f6bed;
+  color: #fff;
 }
 
 textarea {
@@ -655,10 +691,6 @@ textarea:focus {
 
 .list-bar .spacer {
   flex: 1;
-}
-
-.list-bar .ghost.active {
-  background: #eef1fe;
 }
 
 .transfer-panel {
@@ -896,8 +928,29 @@ textarea:focus {
   width: 80px;
 }
 
+.setting + .setting,
 .setting + p + .setting {
   margin-top: 14px;
+}
+
+/* ---------- 设置 ---------- */
+
+.page-settings {
+  max-width: 820px;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.setting-name {
+  min-width: 88px;
+}
+
+.settings-transfer .transfer-panel {
+  margin-top: 0;
 }
 
 .review-done .hint {
@@ -983,10 +1036,9 @@ textarea:focus {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  /* 第 1 行数字卡片；第 2 行 进度 | 未来 7 天；然后 30 天柱状图、设置 */
+  /* 第 1 行数字卡片；第 2 行 进度 | 未来 7 天；然后 30 天柱状图 */
   .stat-tiles,
-  .history-box,
-  .settings-box {
+  .history-box {
     grid-column: 1 / -1;
   }
 

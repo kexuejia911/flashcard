@@ -3,6 +3,7 @@ import {
   Word,
   endOfToday,
   Stats,
+  getAutoPlay,
   getNewLimit,
   isLeech,
   playWord,
@@ -10,20 +11,21 @@ import {
   reviewStats,
   reviewWord,
   setWordFlags,
+  shownMeaning,
   speak,
   undoReview,
 } from "./api";
+import { plural, t, trError } from "./i18n";
+import MeaningSwitch, { useMeaningLang } from "./MeaningSwitch";
 
 type Rating = 1 | 2 | 3 | 4;
 
-const BUTTONS: { rating: Rating; label: string; className: string }[] = [
-  { rating: 1, label: "重来", className: "again" },
-  { rating: 2, label: "困难", className: "hard" },
-  { rating: 3, label: "良好", className: "good" },
-  { rating: 4, label: "简单", className: "easy" },
+const BUTTONS: { rating: Rating; label: () => string; className: string }[] = [
+  { rating: 1, label: () => t("重来", "Again"), className: "again" },
+  { rating: 2, label: () => t("困难", "Hard"), className: "hard" },
+  { rating: 3, label: () => t("良好", "Good"), className: "good" },
+  { rating: 4, label: () => t("简单", "Easy"), className: "easy" },
 ];
-
-const AUTO_PLAY_KEY = "review.autoPlay";
 
 /** 一步操作的记录，撤销用：评分（记下评分前的单词、评分后是否放回了本轮队尾）或暂停 */
 type Rated = { kind: "rate"; before: Word; requeued: boolean } | { kind: "suspend"; before: Word };
@@ -34,14 +36,14 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   const [doneCount, setDoneCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [autoPlay, setAutoPlay] = useState(() => localStorage.getItem(AUTO_PLAY_KEY) !== "0");
   // 本次复习里的评分记录，可以一步步撤销
   const [history, setHistory] = useState<Rated[]>([]);
+  const [meaningLang, setMeaningLang] = useMeaningLang();
 
   useEffect(() => {
     reviewQueue()
       .then(setQueue)
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(trError(e)));
   }, []);
 
   const current = queue?.[0] ?? null;
@@ -56,7 +58,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   // 每出现一张卡（包括因"重来"再次出现的同一个词）自动读一遍
   const [turn, setTurn] = useState(0);
   useEffect(() => {
-    if (current && autoPlay) playWord(current);
+    if (current && getAutoPlay()) playWord(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id, turn]);
 
@@ -79,7 +81,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
         setTurn((t) => t + 1);
         onChanged();
       } catch (e) {
-        setError(String(e));
+        setError(trError(e));
       } finally {
         setBusy(false);
       }
@@ -114,7 +116,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       setTurn((t) => t + 1);
       onChanged();
     } catch (e) {
-      setError(String(e));
+      setError(trError(e));
     } finally {
       setBusy(false);
     }
@@ -128,7 +130,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       setQueue((q) => (q ?? []).map((x) => (x.id === updated.id ? { ...x, flagged: updated.flagged } : x)));
       onChanged();
     } catch (e) {
-      setError(String(e));
+      setError(trError(e));
     }
   }, [current, onChanged]);
 
@@ -145,13 +147,13 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       setTurn((t) => t + 1);
       onChanged();
     } catch (e) {
-      setError(String(e));
+      setError(trError(e));
     } finally {
       setBusy(false);
     }
   }, [current, busy, onChanged]);
 
-  // 键盘：空格/回车 翻面，1-4 评分，R 重听单词，E 朗读例句，M 星标，S 暂停，Ctrl+Z 撤销
+  // 键盘：空格/回车 翻面，1-4 评分，R 重听单词，E 朗读例句，M 星标，S 暂停，L 切换释义中英文，Ctrl+Z 撤销
   const handler = useRef<(e: KeyboardEvent) => void>(() => {});
   handler.current = (e: KeyboardEvent) => {
     if (e.repeat) return;
@@ -174,6 +176,8 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       toggleFlag();
     } else if (e.key === "s" || e.key === "S") {
       suspend();
+    } else if (e.key === "l" || e.key === "L") {
+      setMeaningLang(meaningLang === "zh" ? "en" : "zh");
     }
   };
   useEffect(() => {
@@ -182,14 +186,8 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
-  function toggleAutoPlay() {
-    const next = !autoPlay;
-    setAutoPlay(next);
-    localStorage.setItem(AUTO_PLAY_KEY, next ? "1" : "0");
-  }
-
   if (queue === null) {
-    return <p className="empty">{error ?? "加载中…"}</p>;
+    return <p className="empty">{error ?? t("加载中…", "Loading…")}</p>;
   }
 
   if (!current) {
@@ -199,22 +197,49 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
         {doneCount > 0 && (
           <>
             <div className="big">🎉</div>
-            <p>今天的复习完成了，共复习 {doneCount} 个单词。</p>
+            <p>
+              {t(
+                `今天的复习完成了，共复习 ${doneCount} 个单词。`,
+                `All done for today! You reviewed ${plural(doneCount, "word")}.`,
+              )}
+            </p>
           </>
         )}
-        {stats && stats.total === 0 && <p>还没有单词。去「单词」页添加一些，或者批量导入吧。</p>}
-        {stats && stats.total > 0 && doneCount === 0 && <p>今天没有要复习的单词了。</p>}
-        {waiting > 0 && (
-          <p className="hint">
-            今天的新词名额（{getNewLimit()} 个）已经用完，还有 {waiting} 个新词明天再学。
-            <br />
-            想多学一些，可以在「统计」页调高每日新词上限。
+        {stats && stats.total === 0 && (
+          <p>
+            {t(
+              "还没有单词。去「单词」页添加一些，或者批量导入吧。",
+              "No words yet. Add some on the Words page, or import a list.",
+            )}
           </p>
         )}
-        {stats && stats.forecast[1] > 0 && <p className="hint">明天有 {stats.forecast[1]} 个单词要复习。</p>}
+        {stats && stats.total > 0 && doneCount === 0 && (
+          <p>{t("今天没有要复习的单词了。", "Nothing left to review today.")}</p>
+        )}
+        {waiting > 0 && (
+          <p className="hint">
+            {t(
+              `今天的新词名额（${getNewLimit()} 个）已经用完，还有 ${waiting} 个新词明天再学。`,
+              `Today's new-word limit (${getNewLimit()}) is used up; ${plural(waiting, "new word")} will come tomorrow.`,
+            )}
+            <br />
+            {t(
+              "想多学一些，可以在「设置」页调高每日新词上限。",
+              "To learn more, raise the daily new-word limit on the Settings page.",
+            )}
+          </p>
+        )}
+        {stats && stats.forecast[1] > 0 && (
+          <p className="hint">
+            {t(
+              `明天有 ${stats.forecast[1]} 个单词要复习。`,
+              `${plural(stats.forecast[1], "word")} due tomorrow.`,
+            )}
+          </p>
+        )}
         {history.length > 0 && (
           <button className="ghost" disabled={busy} onClick={undo}>
-            撤销上一步 <kbd>Ctrl+Z</kbd>
+            {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
           </button>
         )}
       </div>
@@ -222,25 +247,23 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   }
 
   const w = current;
+  const meaning = shownMeaning(w, meaningLang);
   return (
     <div className="review">
       <div className="review-bar">
         <span>
-          剩余 <b>{queue.length}</b> · 已完成 <b>{doneCount}</b>
+          {t("剩余", "Left")} <b>{queue.length}</b> · {t("已完成", "Done")} <b>{doneCount}</b>
         </span>
         <div className="review-tools">
           <button
             className="ghost small"
             disabled={history.length === 0 || busy}
-            title="撤销上一步（Ctrl+Z）"
+            title={t("撤销上一步（Ctrl+Z）", "Undo last step (Ctrl+Z)")}
             onClick={undo}
           >
-            撤销
+            {t("撤销", "Undo")}
           </button>
-          <label className="auto-play">
-            <input type="checkbox" checked={autoPlay} onChange={toggleAutoPlay} />
-            自动发音
-          </label>
+          <MeaningSwitch lang={meaningLang} onChange={setMeaningLang} hint={t("（L）", " (L)")} />
         </div>
       </div>
 
@@ -252,26 +275,35 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
           <div className="card-actions">
             <button
               className={w.flagged ? "star on" : "star"}
-              title={w.flagged ? "取消星标（M）" : "加星标（M）"}
+              title={w.flagged ? t("取消星标（M）", "Unstar (M)") : t("加星标（M）", "Star (M)")}
               onClick={toggleFlag}
             >
               {w.flagged ? "★" : "☆"}
             </button>
-            <button className="ghost small" title="暂停这个词：以后不再出现在复习里（S）" onClick={suspend}>
-              暂停
+            <button
+              className="ghost small"
+              title={t("暂停这个词：以后不再出现在复习里（S）", "Suspend: stop showing this word in reviews (S)")}
+              onClick={suspend}
+            >
+              {t("暂停", "Suspend")}
             </button>
           </div>
         </div>
         <div className="card-word">{w.word}</div>
         {w.phonetic && <div className="card-phonetic">/{w.phonetic}/</div>}
-        <button className="play big-play" title="重听（R）" onClick={() => playWord(w)}>
+        <button className="play big-play" title={t("重听（R）", "Replay (R)")} onClick={() => playWord(w)}>
           🔊
         </button>
 
         {revealed ? (
           <div className="card-back">
-            {w.meaning ? (
-              <div className="card-meaning">{w.meaning}</div>
+            {meaning.text ? (
+              <div className="card-meaning">
+                {meaning.text}
+                {meaning.fallback && (
+                  <div className="meaning-fallback">{t("（词库里没有英文释义）", "(no English definition)")}</div>
+                )}
+              </div>
             ) : (
               w.pos && <div className="card-pos">{w.pos}</div>
             )}
@@ -281,26 +313,36 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
                   <span>
                     <Highlight text={w.example} word={w.word} />
                   </span>
-                  <button className="mini-play" title="朗读例句（E）" onClick={() => speak(w.example)}>
+                  <button className="mini-play" title={t("朗读例句（E）", "Read example (E)")} onClick={() => speak(w.example)}>
                     🔊
                   </button>
                 </div>
-                {w.exampleZh && <div className="card-example-zh">{w.exampleZh}</div>}
+                {w.exampleZh && meaningLang === "zh" && <div className="card-example-zh">{w.exampleZh}</div>}
               </div>
             )}
-            {w.note && <div className="card-note">备注：{w.note}</div>}
+            {w.note && (
+              <div className="card-note">
+                {t("备注：", "Note: ")}
+                {w.note}
+              </div>
+            )}
             {isLeech(w) && (
               <div className="card-leech">
-                这个词已经忘了 {w.srs?.lapses} 次。可以在「单词」页给它加个备注、换个好记的例句，或者先暂停。
+                {t(
+                  `这个词已经忘了 ${w.srs?.lapses} 次。可以在「单词」页给它加个备注、换个好记的例句，或者先暂停。`,
+                  `You've forgotten this word ${w.srs?.lapses} times. Try adding a note or a memorable example on the Words page, or suspend it for now.`,
+                )}
               </div>
             )}
-            {!w.meaning && !w.pos && !w.example && !w.note && (
-              <div className="card-empty">（还没有释义，可以在「单词」页编辑时自己填）</div>
+            {!meaning.text && !w.pos && !w.example && !w.note && (
+              <div className="card-empty">
+                {t("（还没有释义，可以在「单词」页编辑时自己填）", "(No definition yet — you can add one on the Words page)")}
+              </div>
             )}
           </div>
         ) : (
           <button className="reveal" onClick={() => setRevealed(true)}>
-            显示答案 <kbd>空格</kbd>
+            {t("显示答案", "Show answer")} <kbd>{t("空格", "Space")}</kbd>
           </button>
         )}
       </div>
@@ -315,7 +357,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
             tabIndex={revealed ? 0 : -1}
             onClick={() => rate(b.rating)}
           >
-            <span className="rate-label">{b.label}</span>
+            <span className="rate-label">{b.label()}</span>
             <kbd>{b.rating}</kbd>
           </button>
         ))}
@@ -327,18 +369,19 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 }
 
 const PHASE_LABEL = {
-  learning: "学习中",
-  review: "复习",
-  relearning: "重新学习",
+  learning: () => t("学习中", "Learning"),
+  review: () => t("复习", "Review"),
+  relearning: () => t("重新学习", "Relearning"),
 };
 
 function CardStatus({ w }: { w: Word }) {
-  if (w.srs === null) return <span className="phase new">新词</span>;
+  if (w.srs === null) return <span className="phase new">{t("新词", "New")}</span>;
   const s = w.srs;
   return (
     <>
-      <span className={`phase ${s.phase}`}>{PHASE_LABEL[s.phase]}</span>
-      已复习 {s.reps} 次{s.lapses ? ` · 忘记 ${s.lapses} 次` : ""}
+      <span className={`phase ${s.phase}`}>{PHASE_LABEL[s.phase]()}</span>
+      {t(`已复习 ${s.reps} 次`, `Reviewed ${s.reps}×`)}
+      {s.lapses ? t(` · 忘记 ${s.lapses} 次`, ` · forgotten ${s.lapses}×`) : ""}
     </>
   );
 }

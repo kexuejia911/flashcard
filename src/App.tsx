@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { reviewQueue } from "./api";
+import { Lang, getLang, setLang, t } from "./i18n";
 import Review from "./Review";
+import SettingsPage from "./Settings";
 import StatsPage from "./Stats";
 import WordList from "./WordList";
 import "./App.css";
 
-type Tab = "words" | "review" | "stats";
+type Tab = "words" | "review" | "stats" | "settings";
 
 /** 界面按 1100×820 设计；窗口更大（比如最大化）时整体等比放大，最多 1.6 倍 */
 function useAutoZoom() {
@@ -33,6 +35,12 @@ function App() {
   // 打开软件先进复习页：每天来就是为了复习
   const [tab, setTab] = useState<Tab>("review");
   const [dueCount, setDueCount] = useState<number | null>(null);
+  const [lang, setLangState] = useState<Lang>(getLang);
+
+  function changeLang(next: Lang) {
+    setLang(next);
+    setLangState(next);
+  }
   useAutoZoom();
 
   const refreshCount = useCallback(() => {
@@ -50,23 +58,28 @@ function App() {
           <span className="brand">Flashcard</span>
           <nav className="tabs">
             <button className={tab === "review" ? "tab active" : "tab"} onClick={() => setTab("review")}>
-              复习
+              {t("复习", "Review")}
               {dueCount !== null && dueCount > 0 && <span className="badge">{dueCount}</span>}
             </button>
             <button className={tab === "words" ? "tab active" : "tab"} onClick={() => setTab("words")}>
-              单词
+              {t("单词", "Words")}
             </button>
             <button className={tab === "stats" ? "tab active" : "tab"} onClick={() => setTab("stats")}>
-              统计
+              {t("统计", "Stats")}
+            </button>
+            <button className={tab === "settings" ? "tab active" : "tab"} onClick={() => setTab("settings")}>
+              {t("设置", "Settings")}
             </button>
           </nav>
         </div>
       </header>
 
-      <main className={`page page-${tab}`}>
+      {/* 换语言时用 key 让页面整个重建，模块里按语言算好的文案也跟着变 */}
+      <main key={lang} className={`page page-${tab}`}>
         {tab === "words" && <WordList onChanged={refreshCount} />}
         {tab === "review" && <Review onChanged={refreshCount} />}
-        {tab === "stats" && <StatsPage onChanged={refreshCount} />}
+        {tab === "stats" && <StatsPage />}
+        {tab === "settings" && <SettingsPage onChanged={refreshCount} onLangChange={changeLang} />}
       </main>
     </div>
   );

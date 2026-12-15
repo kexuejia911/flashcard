@@ -22,6 +22,8 @@ pub struct Word {
     pub note: String,
     /// 中文释义（来自词库，可编辑），每个词性一行
     pub meaning: String,
+    /// 英文释义（来自词库，可编辑），每个词性一行；词库里没有时为空
+    pub meaning_en: String,
     /// 英文例句（用户自己写的）
     pub example: String,
     /// 例句中文翻译
@@ -32,7 +34,7 @@ pub struct Word {
     pub audio_file: Option<String>,
     /// 创建时间，Unix 秒
     pub created_at: i64,
-    /// 词性 / 释义是用户改过的（不是词库原样）
+    /// 词性 / 中文释义 / 英文释义是用户改过的（不是词库原样）
     pub customized: bool,
     /// 下次复习时间，Unix 秒；None 表示还没复习过的新词
     pub due_at: Option<i64>,
@@ -67,9 +69,10 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             word        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
             note        TEXT    NOT NULL DEFAULT '',
-            -- 用户改过的词性 / 释义，NULL 表示用词库的
+            -- 用户改过的词性 / 中文释义 / 英文释义，NULL 表示用词库的
             pos         TEXT,
             meaning     TEXT,
+            meaning_en  TEXT,
             example     TEXT    NOT NULL DEFAULT '',
             example_zh  TEXT    NOT NULL DEFAULT '',
             created_at  INTEGER NOT NULL,
@@ -114,7 +117,8 @@ pub const ECDICT_SCHEMA: &str = "CREATE TABLE ecdict.ecdict (
     word         TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
     phonetic     TEXT NOT NULL DEFAULT '',
     translation  TEXT NOT NULL,
-    rank         INTEGER NOT NULL DEFAULT 0
+    rank         INTEGER NOT NULL DEFAULT 0,
+    definition   TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID";
 
 /// 把离线词库挂载成 `ecdict` 库（只读用，从不写入）。
@@ -126,7 +130,7 @@ pub fn attach_ecdict(conn: &Connection, path: &str) -> rusqlite::Result<()> {
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, a.audio_file,
         w.created_at, rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
         rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step, w.suspended, w.flagged,
-        e.translation, e.phonetic
+        e.translation, e.phonetic, e.definition, w.meaning_en
     FROM words w
     LEFT JOIN review_state rs ON rs.word_id = w.id
     LEFT JOIN ecdict.ecdict e ON e.word = w.word
@@ -151,13 +155,16 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         ecdict::format(&r.get::<_, Option<String>>(20)?.unwrap_or_default());
     let pos: Option<String> = r.get(2)?;
     let meaning: Option<String> = r.get(13)?;
+    let meaning_en: Option<String> = r.get(23)?;
+    let auto_meaning_en = ecdict::format_en(&r.get::<_, Option<String>>(22)?.unwrap_or_default());
     Ok(Word {
         id: r.get(0)?,
         word: r.get(1)?,
-        customized: pos.is_some() || meaning.is_some(),
+        customized: pos.is_some() || meaning.is_some() || meaning_en.is_some(),
         pos: pos.unwrap_or(auto_pos),
         note: r.get(3)?,
         meaning: meaning.unwrap_or(auto_meaning),
+        meaning_en: meaning_en.unwrap_or(auto_meaning_en),
         example: r.get(14)?,
         example_zh: r.get(15)?,
         phonetic: ecdict::phonetic(&r.get::<_, Option<String>>(21)?.unwrap_or_default()),
@@ -253,12 +260,13 @@ pub struct DictEntry {
     pub word: String,
     pub pos: String,
     pub meaning: String,
+    pub meaning_en: String,
 }
 
 /// 在离线词库里查词（忽略大小写）。
 pub fn dict_entry(conn: &Connection, word: &str) -> rusqlite::Result<Option<DictEntry>> {
     conn.query_row(
-        "SELECT word, translation FROM ecdict.ecdict WHERE word = ?1",
+        "SELECT word, translation, definition FROM ecdict.ecdict WHERE word = ?1",
         [word.trim()],
         |r| {
             let (pos, meaning) = ecdict::format(&r.get::<_, String>(1)?);
@@ -266,6 +274,7 @@ pub fn dict_entry(conn: &Connection, word: &str) -> rusqlite::Result<Option<Dict
                 word: r.get(0)?,
                 pos,
                 meaning,
+                meaning_en: ecdict::format_en(&r.get::<_, String>(2)?),
             })
         },
     )
@@ -337,6 +346,7 @@ pub struct WordFields {
     pub pos: String,
     pub note: String,
     pub meaning: String,
+    pub meaning_en: String,
     pub example: String,
     pub example_zh: String,
 }
@@ -354,7 +364,8 @@ fn save_fields(
         (v != auto).then(|| v.to_string())
     };
     conn.execute(
-        "UPDATE words SET pos = ?1, meaning = ?2, example = ?3, example_zh = ?4, note = ?5
+        "UPDATE words SET pos = ?1, meaning = ?2, example = ?3, example_zh = ?4, note = ?5,
+            meaning_en = ?7
          WHERE id = ?6",
         params![
             custom(&f.pos, &base.pos),
@@ -362,7 +373,8 @@ fn save_fields(
             f.example.trim(),
             f.example_zh.trim(),
             f.note.trim(),
-            id
+            id,
+            custom(&f.meaning_en, &base.meaning_en),
         ],
     )?;
     Ok(())
@@ -399,10 +411,10 @@ pub fn update_word(conn: &Connection, id: i64, f: &WordFields) -> Result<(Word, 
     Ok((before, after))
 }
 
-/// 丢掉用户改过的词性 / 释义，恢复成词库内容（例句和备注不动）。
+/// 丢掉用户改过的词性 / 中英文释义，恢复成词库内容（例句和备注不动）。
 pub fn reset_custom(conn: &Connection, id: i64) -> Result<Word, WordError> {
     let n = conn.execute(
-        "UPDATE words SET pos = NULL, meaning = NULL WHERE id = ?1",
+        "UPDATE words SET pos = NULL, meaning = NULL, meaning_en = NULL WHERE id = ?1",
         [id],
     )?;
     if n == 0 {
@@ -761,6 +773,7 @@ pub fn import_entries(
                 note: e.note.clone(),
                 pos: or_base(&e.pos, &base.pos),
                 meaning: or_base(&e.meaning, &base.meaning),
+                meaning_en: or_base(&e.meaning_en, &base.meaning_en),
                 example: e.example.clone(),
                 example_zh: e.example_zh.clone(),
             };
@@ -825,15 +838,18 @@ mod tests {
         ];
         for (w, ph, tr, rank) in words {
             c.execute(
-                "INSERT INTO ecdict.ecdict VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO ecdict.ecdict (word, phonetic, translation, rank) VALUES (?1, ?2, ?3, ?4)",
                 params![w, ph, tr, rank],
             )
             .unwrap();
         }
         // 其他测试里随手用的词：释义随便填
         for w in ["a", "b", "c", "d", "x", "dueA", "dueB", "later", "new1"] {
-            c.execute("INSERT INTO ecdict.ecdict VALUES (?1, '', '测试', 0)", [w])
-                .unwrap();
+            c.execute(
+                "INSERT INTO ecdict.ecdict (word, translation) VALUES (?1, '测试')",
+                [w],
+            )
+            .unwrap();
         }
         c
     }
@@ -916,6 +932,14 @@ mod tests {
             ("n.", "n. 苹果；家伙", "ˈæpl")
         );
         assert_eq!((w.example.as_str(), w.customized), ("", false));
+        assert_eq!(w.meaning_en, "", "词库里没有英文释义");
+        c.execute(
+            "UPDATE ecdict.ecdict SET definition = 'n fruit with red or yellow skin' WHERE word = 'apple'",
+            [],
+        )
+        .unwrap();
+        let w = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!(w.meaning_en, "n. fruit with red or yellow skin");
         let e = dict_entry(&c, " APPLE ").unwrap().unwrap();
         assert_eq!(e.word, "apple");
         assert_eq!(dict_entry(&c, "aple").unwrap(), None);
@@ -927,9 +951,59 @@ mod tests {
             pos: "n.".into(),
             note: " 记住 ".into(),
             meaning: meaning.into(),
+            meaning_en: String::new(),
             example: example.into(),
             example_zh: "例句翻译".into(),
         }
+    }
+
+    #[test]
+    fn english_meaning_can_be_edited_and_reset() {
+        let c = mem();
+        c.execute(
+            "UPDATE ecdict.ecdict SET definition = 'n feline mammal' WHERE word = 'cat'",
+            [],
+        )
+        .unwrap();
+        let w = add_word(&c, "cat", "", "").unwrap();
+        assert_eq!(w.meaning_en, "n. feline mammal");
+
+        // 和词库一样：不算改过
+        let mut f = fields("cat", "n. 猫", "");
+        f.meaning_en = " n. feline mammal ".into();
+        let (_, after) = update_word(&c, w.id, &f).unwrap();
+        assert!(!after.customized);
+
+        f.meaning_en = "n. a small pet".into();
+        let (_, after) = update_word(&c, w.id, &f).unwrap();
+        assert_eq!(
+            (
+                after.meaning_en.as_str(),
+                after.meaning.as_str(),
+                after.customized
+            ),
+            ("n. a small pet", "n. 猫", true)
+        );
+        let stored: Option<String> = c
+            .query_row("SELECT meaning_en FROM words WHERE id = ?1", [w.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("n. a small pet"));
+
+        let after = reset_custom(&c, w.id).unwrap();
+        assert_eq!(
+            (after.meaning_en.as_str(), after.customized),
+            ("n. feline mammal", false)
+        );
+
+        // 词库里没有英文释义的词也能自己写
+        let d = add_word(&c, "dog", "", "").unwrap();
+        assert_eq!(d.meaning_en, "");
+        let mut f = fields("dog", "n. 狗", "");
+        f.meaning_en = "n. a loyal pet".into();
+        let (_, after) = update_word(&c, d.id, &f).unwrap();
+        assert_eq!(after.meaning_en, "n. a loyal pet");
     }
 
     #[test]

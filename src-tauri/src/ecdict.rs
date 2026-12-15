@@ -57,6 +57,75 @@ pub fn format(translation: &str) -> (String, String) {
     (pos_list.join(" "), meaning_lines.join("\n"))
 }
 
+/// 英文释义每个词性最多保留几个义项
+const MAX_SENSES_EN: usize = 3;
+
+/// 把 ECDICT 的英文释义（主要来自 WordNet）整理成每个词性一行，如 "n. sense one; sense two"。
+/// - 词性写法不统一（"n" / "n." / "a" / "s." / "r" …），统一成 n. / v. / adj. / adv. 等，同一词性合并成一行
+/// - 以空白开头的行是上一行的续行；以 ">" 开头的是例子，丢掉
+/// - 有带词性的行时只留这些；都没有时保留前两行（如 "plural of apple"）
+pub fn format_en(definition: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for l in definition.lines() {
+        let l = l.trim_end();
+        if l.trim().is_empty() || l.starts_with('>') {
+            continue;
+        }
+        match lines.last_mut() {
+            Some(prev) if l.starts_with(char::is_whitespace) => {
+                prev.push(' ');
+                prev.push_str(l.trim());
+            }
+            _ => lines.push(l.trim().to_string()),
+        }
+    }
+
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for l in &lines {
+        let Some((head, rest)) = l.split_once(' ') else {
+            continue;
+        };
+        let Some(pos) = en_pos(head) else { continue };
+        let sense = rest.trim();
+        if sense.is_empty() {
+            continue;
+        }
+        match groups.iter_mut().find(|(p, _)| *p == pos) {
+            Some((_, senses)) => {
+                if senses.len() < MAX_SENSES_EN && !senses.contains(&sense) {
+                    senses.push(sense);
+                }
+            }
+            None => groups.push((pos, vec![sense])),
+        }
+    }
+    if groups.is_empty() {
+        return lines.into_iter().take(2).collect::<Vec<_>>().join("\n");
+    }
+    groups
+        .iter()
+        .map(|(p, senses)| format!("{p} {}", senses.join("; ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 英文释义开头的词性标记 → 统一写法；不是词性返回 None
+fn en_pos(head: &str) -> Option<&'static str> {
+    Some(match head.trim_end_matches('.') {
+        "n" => "n.",
+        "v" => "v.",
+        "vt" => "vt.",
+        "vi" => "vi.",
+        "a" | "s" | "adj" => "adj.",
+        "r" | "adv" => "adv.",
+        "prep" => "prep.",
+        "conj" => "conj.",
+        "pron" => "pron.",
+        "interj" | "int" => "int.",
+        _ => return None,
+    })
+}
+
 /// "n. 苹果" → Some(("n.", "苹果"))；开头不是词性就返回 None
 fn split_pos(line: &str) -> Option<(&str, &str)> {
     let (head, rest) = line.split_once(' ')?;
@@ -177,6 +246,26 @@ mod tests {
         assert_eq!(split_pos("苹果. 好"), None);
         assert_eq!(split_pos("n.苹果"), None);
         assert_eq!(split_pos("hello world"), None);
+    }
+
+    #[test]
+    fn formats_english_definition() {
+        let raw = "n. the trait of lacking restraint\nv. forsake, leave behind\nv. give up\nv. stop maintaining\nv. leave someone\n> an example";
+        assert_eq!(
+            format_en(raw),
+            "n. the trait of lacking restraint\nv. forsake, leave behind; give up; stop maintaining"
+        );
+        assert_eq!(
+            format_en("a of or relating to abasia\ns having inherent ability\nr at or near"),
+            "adj. of or relating to abasia; having inherent ability\nadv. at or near"
+        );
+        // 续行接到上一行；没有词性的行在有词性行时丢掉
+        assert_eq!(
+            format_en("imp. & p. p. of Abase\na. Borne lower than usual,\n   as a fess."),
+            "adj. Borne lower than usual, as a fess."
+        );
+        assert_eq!(format_en("plural of apple"), "plural of apple");
+        assert_eq!(format_en(""), "");
     }
 
     #[test]

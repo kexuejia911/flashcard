@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "./i18n";
 
 export interface Word {
   id: number;
@@ -9,6 +10,8 @@ export interface Word {
   note: string;
   /** 中文释义（来自离线词库，可编辑），每个词性一行 */
   meaning: string;
+  /** 英文释义（来自离线词库，可编辑），每个词性一行；词库里没有时为空 */
+  meaningEn: string;
   /** 英文例句（自己写的） */
   example: string;
   /** 例句中文翻译（自己写的） */
@@ -25,7 +28,7 @@ export interface Word {
   suspended: boolean;
   /** 加了星标 */
   flagged: boolean;
-  /** 词性 / 释义是自己改过的（不是词库原样） */
+  /** 词性 / 中文释义 / 英文释义是自己改过的（不是词库原样） */
   customized: boolean;
 }
 
@@ -115,13 +118,13 @@ export const undoReview = (before: Word) =>
 /** 把秒数格式化成"10分钟 / 3天 / 2.5个月 / 1.2年" */
 export function formatDuration(secs: number): string {
   const min = secs / 60;
-  if (min < 60) return `${Math.max(1, Math.round(min))}分钟`;
+  if (min < 60) return t(`${Math.max(1, Math.round(min))}分钟`, `${Math.max(1, Math.round(min))} min`);
   const hours = min / 60;
-  if (hours < 24) return `${Math.round(hours)}小时`;
+  if (hours < 24) return t(`${Math.round(hours)}小时`, `${Math.round(hours)} h`);
   const days = hours / 24;
-  if (days < 30) return `${Math.round(days)}天`;
-  if (days < 365) return `${trim(days / 30)}个月`;
-  return `${trim(days / 365)}年`;
+  if (days < 30) return t(`${Math.round(days)}天`, `${Math.round(days)} d`);
+  if (days < 365) return t(`${trim(days / 30)}个月`, `${trim(days / 30)} mo`);
+  return t(`${trim(days / 365)}年`, `${trim(days / 365)} y`);
 }
 
 const trim = (n: number) => (Math.round(n * 10) / 10).toString();
@@ -151,23 +154,24 @@ export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?:
 
 /** 单词列表里显示的复习状态 */
 export function formatDue(w: Word): string {
-  if (w.dueAt === null || w.srs === null) return "新词";
-  if (w.srs.phase === "learning") return "学习中";
-  if (w.srs.phase === "relearning") return "重新学习";
-  if (w.dueAt <= endOfToday()) return "今天复习";
+  if (w.dueAt === null || w.srs === null) return t("新词", "New");
+  if (w.srs.phase === "learning") return t("学习中", "Learning");
+  if (w.srs.phase === "relearning") return t("重新学习", "Relearning");
+  if (w.dueAt <= endOfToday()) return t("今天复习", "Due today");
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const due = new Date(w.dueAt * 1000);
   due.setHours(0, 0, 0, 0);
   const days = Math.round((due.getTime() - startOfToday.getTime()) / 86_400_000);
-  return days === 1 ? "明天复习" : `${days}天后复习`;
+  if (days === 1) return t("明天复习", "Due tomorrow");
+  return t(`${days}天后复习`, `Due in ${days} days`);
 }
 
 /** 添加单词；词性、释义、音标来自离线词库，词库里没有的词会报错 */
 export const addWord = (word: string, note: string) => invoke<Word>("add_word", { word, note });
 
 /** 编辑时可修改的字段 */
-export type WordFields = Pick<Word, "word" | "pos" | "note" | "meaning" | "example" | "exampleZh">;
+export type WordFields = Pick<Word, "word" | "pos" | "note" | "meaning" | "meaningEn" | "example" | "exampleZh">;
 
 export const updateWord = (id: number, fields: WordFields) =>
   invoke<Word>("update_word", { id, fields });
@@ -176,7 +180,7 @@ export const updateWord = (id: number, fields: WordFields) =>
 export function matchesQuery(w: Word, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [w.word, w.pos, w.meaning, w.example, w.exampleZh, w.note].some((s) =>
+  return [w.word, w.pos, w.meaning, w.meaningEn, w.example, w.exampleZh, w.note].some((s) =>
     s.toLowerCase().includes(q),
   );
 }
@@ -198,8 +202,28 @@ export const exportWords = (path: string) => invoke<number>("export_words", { pa
 /** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
 export const importWords = (path: string) => invoke<ImportResult>("import_words", { path });
 
-/** 丢掉自己改过的词性 / 释义，恢复成词库内容 */
+/** 丢掉自己改过的词性 / 中英文释义，恢复成词库内容 */
 export const resetWordContent = (id: number) => invoke<Word>("reset_word_content", { id });
+
+export type MeaningLang = "zh" | "en";
+
+const MEANING_LANG_KEY = "meaning.lang";
+
+/** 释义显示中文还是英文（和界面语言分开设） */
+export const getMeaningLang = (): MeaningLang => (localStorage.getItem(MEANING_LANG_KEY) === "en" ? "en" : "zh");
+export const setMeaningLang = (l: MeaningLang) => localStorage.setItem(MEANING_LANG_KEY, l);
+
+/** 按选择显示的释义：选了英文但词库里没有英文释义时，退回中文 */
+export function shownMeaning(w: Word, lang: MeaningLang): { text: string; fallback: boolean } {
+  if (lang === "en" && w.meaningEn) return { text: w.meaningEn, fallback: false };
+  return { text: w.meaning, fallback: lang === "en" };
+}
+
+const AUTO_PLAY_KEY = "review.autoPlay";
+
+/** 复习时每出现一张卡自动读一遍 */
+export const getAutoPlay = () => localStorage.getItem(AUTO_PLAY_KEY) !== "0";
+export const setAutoPlay = (on: boolean) => localStorage.setItem(AUTO_PLAY_KEY, on ? "1" : "0");
 
 const ONLINE_AUDIO_KEY = "audio.online";
 

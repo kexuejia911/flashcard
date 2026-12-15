@@ -1,7 +1,7 @@
 """生成离线词库 src-tauri/resources/ecdict.db（打包时随安装包一起装到程序目录）。
 
 数据来自 ECDICT（https://github.com/skywind3000/ECDICT，MIT 协议），固定在下面的提交上，
-保证每次生成的结果一样。只保留单词、音标、中文释义、词频排名四列；释义的整理（筛义项等）在 Rust 侧做。
+保证每次生成的结果一样。只保留单词、音标、中文释义、词频排名、英文释义五列；释义的整理（筛义项等）在 Rust 侧做。
 
 用法：python scripts/build_ecdict.py      （只用标准库；下载的 CSV 缓存在 .cache/ecdict/）
 """
@@ -22,13 +22,15 @@ OUT = os.path.join(ROOT, "src-tauri", "resources", "ecdict.db")
 
 # CSV 里的换行存成了字面的两个字符：反斜杠加 n
 LITERAL_NEWLINE = chr(92) + "n"
+LITERAL_CR = chr(92) + "r"
 
 # 和 Rust 侧 db::ECDICT_SCHEMA 保持一致
 SCHEMA = """CREATE TABLE ecdict (
     word         TEXT NOT NULL PRIMARY KEY COLLATE NOCASE,
     phonetic     TEXT NOT NULL DEFAULT '',
     translation  TEXT NOT NULL,
-    rank         INTEGER NOT NULL DEFAULT 0  -- 词频排名（COCA，没有就用 BNC），越小越常用；0 表示不知道
+    rank         INTEGER NOT NULL DEFAULT 0,  -- 词频排名（COCA，没有就用 BNC），越小越常用；0 表示不知道
+    definition   TEXT NOT NULL DEFAULT ''      -- 英文释义（主要来自 WordNet），可能为空
 ) WITHOUT ROWID"""
 
 
@@ -57,10 +59,13 @@ def build():
             translation = r["translation"].replace(LITERAL_NEWLINE, "\n").strip()
             if not word or not translation:
                 continue
+            definition = (
+                r["definition"].replace(LITERAL_CR, "").replace(LITERAL_NEWLINE, "\n").strip()
+            )
             rank = int(r["frq"] or 0) or int(r["bnc"] or 0)
             db.execute(
-                "INSERT OR IGNORE INTO ecdict VALUES (?, ?, ?, ?)",
-                (word, r["phonetic"].strip(), translation, rank),
+                "INSERT OR IGNORE INTO ecdict VALUES (?, ?, ?, ?, ?)",
+                (word, r["phonetic"].strip(), translation, rank, definition),
             )
             rows += 1
     db.commit()
