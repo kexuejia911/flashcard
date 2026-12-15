@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { reviewQueue } from "./api";
+import { reviewQueue, setReviewScope } from "./api";
+import BooksPage from "./Books";
 import { Lang, getLang, setLang, t } from "./i18n";
 import Review from "./Review";
 import SettingsPage from "./Settings";
 import StatsPage from "./Stats";
-import WordList from "./WordList";
+import WordList, { showBookInWordList } from "./WordList";
 import "./App.css";
 
-type Tab = "words" | "review" | "stats" | "settings";
+type Tab = "words" | "books" | "review" | "stats" | "settings";
 
 /** 界面按 1100×820 设计；窗口更大（比如最大化）时整体等比放大，最多 1.6 倍 */
 function useAutoZoom() {
@@ -64,6 +65,9 @@ function App() {
             <button className={tab === "words" ? "tab active" : "tab"} onClick={() => setTab("words")}>
               {t("单词", "Words")}
             </button>
+            <button className={tab === "books" ? "tab active" : "tab"} onClick={() => setTab("books")}>
+              {t("单词本", "Lists")}
+            </button>
             <button className={tab === "stats" ? "tab active" : "tab"} onClick={() => setTab("stats")}>
               {t("统计", "Stats")}
             </button>
@@ -78,6 +82,20 @@ function App() {
       <main key={lang} className={`page page-${tab}`}>
         {tab === "words" && <WordList onChanged={refreshCount} />}
         {tab === "review" && <Review onChanged={refreshCount} />}
+        {tab === "books" && (
+          <BooksPage
+            onChanged={refreshCount}
+            onOpen={(book) => {
+              showBookInWordList(book);
+              setTab("words");
+            }}
+            onReview={(book) => {
+              // 从单词本开始复习：把复习范围设成这个单词本再切到复习页
+              setReviewScope(book);
+              setTab("review");
+            }}
+          />
+        )}
         {tab === "stats" && <StatsPage />}
         {tab === "settings" && <SettingsPage onChanged={refreshCount} onLangChange={changeLang} />}
       </main>

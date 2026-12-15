@@ -55,6 +55,7 @@ body {
 }
 
 .page-words,
+.page-books,
 .page-stats {
   max-width: 1160px;
 }
@@ -1201,7 +1202,7 @@ button.small {
   max-width: 200px;
 }
 
-/* 选了某个标签时高亮，提醒现在只看 / 只复习一部分 */
+/* 选了某个单词本时高亮，提醒现在只看 / 只复习一部分 */
 .filter-bar select.active,
 .scope-select.active {
   border-color: #4f6bed;
@@ -1209,16 +1210,16 @@ button.small {
   color: #3f58d6;
 }
 
-/* ---------- 标签 ---------- */
+/* ---------- 单词本 ---------- */
 
-.word-tags {
+.word-books {
   margin-top: 6px;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.tag-chip {
+.book-chip {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1231,43 +1232,21 @@ button.small {
   color: #3f58d6;
 }
 
-button.tag-chip:hover {
+button.book-chip:hover {
   background: #e4e9fd;
 }
 
-.tag-chip button {
-  border: none;
-  background: none;
-  padding: 0 0 0 2px;
-  color: #6b7280;
-  font-size: 14px;
-  line-height: 1;
-}
-
-.tag-chip button:hover {
-  color: #d13438;
-}
-
-.tag-editor {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding-top: 4px;
-  line-height: normal;
-}
-
-.tag-editor input {
-  flex: 1;
-  min-width: 140px;
-  padding: 5px 8px;
-}
-
-.import-tag {
+.import-book {
   width: 220px;
 }
 
 /* 复习页左上：范围选择 + 剩余 / 已完成 */
+.scope-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .review-progress {
   display: flex;
   align-items: center;
@@ -1371,4 +1350,156 @@ button.star.on {
 
 .kind-list + p + .setting {
   margin-top: 14px;
+}
+
+/* ---------- 单词本页 ---------- */
+
+.book-name-input {
+  flex: 1;
+}
+
+.book-list {
+  list-style: none;
+  margin: 20px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 10px;
+}
+
+.book-card {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.book-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+
+.book-name {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  font-size: 16px;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.book-name:hover {
+  color: #3f58d6;
+  text-decoration: underline;
+}
+
+.book-meta {
+  flex: 1;
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.book-rename {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+}
+
+.book-add {
+  display: flex;
+  gap: 6px;
+}
+
+.book-list {
+  align-items: start;
+}
+
+.book-rename input,
+.book-add input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+}
+
+.book-card .msg {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* 编辑单词时选单词本：已选的小块 + 搜索框 + 下拉候选 */
+.book-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  line-height: normal;
+}
+
+.book-chip button {
+  border: none;
+  background: none;
+  padding: 0 0 0 2px;
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.book-chip button:hover {
+  color: #d13438;
+}
+
+.book-search {
+  position: relative;
+  flex: 1;
+  min-width: 180px;
+}
+
+.book-search input {
+  width: 100%;
+  padding: 5px 8px;
+}
+
+.book-options {
+  position: absolute;
+  z-index: 10;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.1);
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.book-options li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.book-options li.active {
+  background: #eef1fe;
+  color: #3f58d6;
+}
+
+.book-options li.muted {
+  cursor: default;
 }

@@ -3,10 +3,11 @@ import {
   CardKind,
   MeaningLang,
   QueueItem,
-  ReviewScope,
+  Book,
+  BookScope,
+  NO_BOOK,
   Stats,
   Word,
-  allTags,
   cardKindLabel,
   cardOf,
   endOfToday,
@@ -15,7 +16,7 @@ import {
   getReviewScope,
   isLeech,
   lapses,
-  listWords,
+  listBooks,
   playWord,
   reviewQueue,
   reviewStats,
@@ -25,6 +26,7 @@ import {
   shownMeaning,
   speak,
   undoReview,
+  validScope,
 } from "./api";
 import { plural, t, trError } from "./i18n";
 import MeaningSwitch, { useMeaningLang } from "./MeaningSwitch";
@@ -65,9 +67,9 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   const [history, setHistory] = useState<Rated[]>([]);
   const [meaningLang, setMeaningLang] = useMeaningLang();
 
-  // 复习范围（按标签）。标签列表只在打开复习页时取一次
-  const [scope, setScope] = useState<ReviewScope>(getReviewScope);
-  const [tags, setTags] = useState<{ name: string; count: number }[]>([]);
+  // 复习范围（按单词本）。单词本列表只在打开复习页时取一次
+  const [scope, setScope] = useState<BookScope>(getReviewScope);
+  const [books, setBooks] = useState<Book[]>([]);
 
   const load = () =>
     reviewQueue()
@@ -76,18 +78,17 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 
   useEffect(() => {
     load();
-    listWords().then((ws) => {
-      const all = allTags(ws);
-      setTags(all);
-      // 选的标签已经没有单词用了：退回全部
+    listBooks().then((all) => {
+      setBooks(all);
+      // 选的单词本已经删了：退回全部
       const s = getReviewScope();
-      if (s && !all.some((x) => x.name.toLowerCase() === s.toLowerCase())) chooseScope(null);
+      if (validScope(s, all) !== s) chooseScope(null);
     }, () => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /** 换复习范围：重新取队列；撤销记录清掉（撤销的卡可能不在新范围里） */
-  function chooseScope(s: ReviewScope) {
+  function chooseScope(s: BookScope) {
     setReviewScope(s);
     setScope(s);
     setQueue(null);
@@ -98,22 +99,23 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     onChanged();
   }
 
-  const scopeName = (s: ReviewScope) => (s === null ? t("全部", "All") : s === "" ? t("无标签的单词", "Untagged words") : s);
-  const scopePicker = tags.length > 0 && (
-    <select
-      className={scope === null ? "scope-select" : "scope-select active"}
-      value={scope === null ? "\u0000all" : scope}
-      onChange={(e) => chooseScope(e.target.value === "\u0000all" ? null : e.target.value)}
-      title={t("复习范围：只复习某个标签的单词", "Review scope: only words with a tag")}
-    >
-      <option value={"\u0000all"}>{t("复习全部单词", "All words")}</option>
-      {tags.map((x) => (
-        <option key={x.name} value={x.name}>
-          {x.name}（{x.count}）
-        </option>
-      ))}
-      <option value="">{t("无标签的单词", "Untagged words")}</option>
-    </select>
+  const scopePicker = books.length > 0 && (
+    <label className="scope-picker" title={t("复习范围：只复习某个单词本里的单词", "Review scope: only words in one word list")}>
+      {t("复习", "Review")}
+      <select
+        className={scope === null ? "scope-select" : "scope-select active"}
+        value={scope === null ? "all" : String(scope)}
+        onChange={(e) => chooseScope(e.target.value === "all" ? null : Number(e.target.value))}
+      >
+        <option value="all">{t("全部单词", "all words")}</option>
+        {books.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.name}（{b.words}）
+          </option>
+        ))}
+        <option value={NO_BOOK}>{t("不在单词本里的单词", "words not in any list")}</option>
+      </select>
+    </label>
   );
 
   const current = queue?.[0] ?? null;
@@ -294,17 +296,21 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   }
 
   if (!current && scope !== null) {
-    // 只复习某个标签时，统计是全部单词的，不显示名额等提示
+    // 「水果」今天没有要复习的了 / 不在单词本里的单词今天没有要复习的了
+    const scopeBook = books.find((b) => b.id === scope)?.name ?? "";
+    const zhScope = scope === NO_BOOK ? "不在单词本里的单词" : `「${scopeBook}」`;
+    const enScope = scope === NO_BOOK ? "Words outside word lists" : `"${scopeBook}"`;
+    // 只复习某个单词本时，统计是全部单词的，不显示名额等提示
     return (
       <div className="review-done">
         {doneCount > 0 && <div className="big">🎉</div>}
         <p>
           {doneCount > 0
             ? t(
-                `「${scopeName(scope)}」今天的复习完成了，共复习 ${doneCount} 张卡片。`,
-                `"${scopeName(scope)}" is done for today! You reviewed ${plural(doneCount, "card")}.`,
+                `${zhScope}今天的复习完成了，共复习 ${doneCount} 张卡片。`,
+                `${enScope} done for today! You reviewed ${plural(doneCount, "card")}.`,
               )
-            : t(`「${scopeName(scope)}」今天没有要复习的了。`, `Nothing left to review in "${scopeName(scope)}" today.`)}
+            : t(`${zhScope}今天没有要复习的了。`, `Nothing left to review today in ${enScope.toLowerCase()}.`)}
         </p>
         <div className="done-actions">
           {scopePicker}

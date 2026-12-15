@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { TAG_MAX_CHARS, exportWords, importWords } from "./api";
+import { BOOK_MAX_CHARS, exportWords, importWords } from "./api";
 import { getLang, plural, t, trError } from "./i18n";
 
 type Msg = { text: string; error?: boolean };
@@ -20,8 +20,8 @@ export default function Transfer({
   onMessage: (m: Msg) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // 给这一批导入的单词统一加的标签（可空）
-  const [tag, setTag] = useState("");
+  // 这一批导入的单词统一加到的单词本（可空）
+  const [book, setBook] = useState("");
 
   async function doImport() {
     const path = await open({
@@ -32,7 +32,7 @@ export default function Transfer({
     if (typeof path !== "string") return;
     setBusy(true);
     try {
-      const r = await importWords(path, tag);
+      const r = await importWords(path, book);
       const parts =
         r.added === 0
           ? [t("没有导入新单词", "No new words imported")]
@@ -40,10 +40,10 @@ export default function Transfer({
       if (r.withProgress) parts.push(t(`其中 ${r.withProgress} 个带复习进度`, `${r.withProgress} with review progress`));
       if (r.skipped)
         parts.push(
-          tag.trim()
+          book.trim()
             ? t(
-                `${r.skipped} 个已存在，内容没动，只加上了标签`,
-                `${r.skipped} already existed; only the tag was added`,
+                `${r.skipped} 个已存在，内容没动，只加到了单词本`,
+                `${r.skipped} already existed; they were only added to the word list`,
               )
             : t(`${r.skipped} 个已存在，跳过了`, `${r.skipped} already existed and were skipped`),
         );
@@ -96,33 +96,33 @@ export default function Transfer({
         {getLang() === "zh" ? (
           <p>
             支持本软件导出的 <b>JSON 备份</b>（含复习进度），以及 <b>CSV / TXT 表格</b>：
-            每行一个单词，第 2 列可以写中文释义；也可以带表头（单词、词性、中文释义、英文释义、英文例句、例句翻译、备注、标签）。
-            一格里写多个标签时用逗号或分号隔开。
+            每行一个单词，第 2 列可以写中文释义；也可以带表头（单词、词性、中文释义、英文释义、英文例句、例句翻译、备注、单词本）。
+            一个词在几个单词本里时，用逗号或分号隔开。
           </p>
         ) : (
           <p>
             Supports <b>JSON backups</b> exported by this app (with review progress) and <b>CSV / TXT tables</b>: one
             word per line, optionally a Chinese definition in column 2; a header row (word, pos, meaning, definition,
-            example, note, tags — or the Chinese headers) is also recognized. Separate several tags in one cell with
+            example, note, lists — or the Chinese headers) is also recognized. Separate several word lists in one cell with
             commas or semicolons.
           </p>
         )}
         <p>
           {t(
-            "已有的单词和词库里没有的单词会跳过（已有的单词只补上标签）；文件里没写释义的，用词库的释义。",
-            "Existing words and words not in the dictionary are skipped (existing words only get the tags added); missing definitions are filled from the dictionary.",
+            "已有的单词和词库里没有的单词会跳过（已有的单词只会加到单词本）；文件里没写释义的，用词库的释义。",
+            "Existing words and words not in the dictionary are skipped (existing words are only added to the word lists); missing definitions are filled from the dictionary.",
           )}
         </p>
         <div className="transfer-buttons">
           <input
-            className="import-tag"
-            value={tag}
-            maxLength={TAG_MAX_CHARS}
-            onChange={(e) => setTag(e.target.value)}
-            placeholder={t("给这批单词加标签（可选）", "Tag for this batch (optional)")}
+            className="import-book"
+            value={book}
+            maxLength={BOOK_MAX_CHARS}
+            onChange={(e) => setBook(e.target.value)}
+            placeholder={t("加到单词本（可选）", "Add to word list (optional)")}
             title={t(
-              "比如「四级」「第三课」。已经有的单词也会加上这个标签，内容和进度不动",
-              'E.g. "CET-4" or "Lesson 3". Words you already have get the tag too; their content and progress are kept',
+              "比如「四级」「第三课」，没有这个单词本会自动建。已经有的单词也会加进去，内容和进度不动",
+              'E.g. "CET-4" or "Lesson 3"; created if it doesn\'t exist. Words you already have are added too; their content and progress are kept',
             )}
           />
           <button disabled={busy} onClick={doImport}>

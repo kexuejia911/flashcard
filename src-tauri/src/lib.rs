@@ -97,7 +97,7 @@ fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// 复习队列。`cards` 是设置里选的复习方式（卡片类型）；`scope` 是复习范围：不传是全部，空字符串是没有标签的，否则是某个标签。
+/// 复习队列。`cards` 是设置里选的复习方式（卡片类型）；`scope` 是复习范围：不传是全部，0 是不在任何单词本里的，否则是单词本 id。
 #[tauri::command]
 fn review_queue(
     state: State<'_, AppState>,
@@ -105,17 +105,10 @@ fn review_queue(
     until: i64,
     new_limit: Option<i64>,
     cards: Vec<u8>,
-    scope: Option<String>,
+    scope: Option<i64>,
 ) -> Result<Vec<QueueItem>, String> {
-    db::review_queue(
-        &*state.conn()?,
-        since,
-        until,
-        new_limit,
-        &cards,
-        scope.as_deref(),
-    )
-    .map_err(|e| e.to_string())
+    db::review_queue(&*state.conn()?, since, until, new_limit, &cards, scope)
+        .map_err(|e| e.to_string())
 }
 
 /// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天；`cards` 同上。
@@ -184,10 +177,66 @@ fn set_word_flags(
     db::set_flags(&*state.conn()?, id, suspended, flagged).map_err(|e| e.to_string())
 }
 
-/// 把单词的标签换成 `tags`
+/// 把单词所在的单词本换成 `books`
 #[tauri::command]
-fn set_word_tags(state: State<'_, AppState>, id: i64, tags: Vec<String>) -> Result<Word, String> {
-    db::set_tags(&*state.conn()?, id, &tags).map_err(|e| e.to_string())
+fn set_word_books(state: State<'_, AppState>, id: i64, books: Vec<i64>) -> Result<Word, String> {
+    db::set_books(&*state.conn()?, id, &books).map_err(|e| e.to_string())
+}
+
+/// 单词本和它今天要复习几张卡（参数同 `review_queue`）
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BookSummary {
+    #[serde(flatten)]
+    book: db::Book,
+    due: usize,
+}
+
+#[tauri::command]
+fn list_books(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    new_limit: Option<i64>,
+    cards: Vec<u8>,
+) -> Result<Vec<BookSummary>, String> {
+    let conn = state.conn()?;
+    let books = db::list_books(&conn).map_err(|e| e.to_string())?;
+    books
+        .into_iter()
+        .map(|book| {
+            let due = db::review_queue(&conn, since, until, new_limit, &cards, Some(book.id))
+                .map_err(|e| e.to_string())?
+                .len();
+            Ok(BookSummary { book, due })
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn create_book(state: State<'_, AppState>, name: String) -> Result<db::Book, String> {
+    db::create_book(&*state.conn()?, &name, db::now_secs()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_book(state: State<'_, AppState>, id: i64, name: String) -> Result<db::Book, String> {
+    db::rename_book(&*state.conn()?, id, &name).map_err(|e| e.to_string())
+}
+
+/// 删除单词本（单词留着）
+#[tauri::command]
+fn delete_book(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    db::delete_book(&*state.conn()?, id).map_err(|e| e.to_string())
+}
+
+/// 往单词本里加词，返回单词和是不是新建的
+#[tauri::command]
+fn add_word_to_book(
+    state: State<'_, AppState>,
+    book: i64,
+    word: String,
+) -> Result<(Word, bool), String> {
+    db::add_word_to_book(&*state.conn()?, book, &word).map_err(|e| e.to_string())
 }
 
 fn is_ext(path: &str, ext: &str) -> bool {
@@ -214,7 +263,7 @@ fn export_words(state: State<'_, AppState>, path: String) -> Result<usize, Strin
 fn import_words(
     state: State<'_, AppState>,
     path: String,
-    tag: Option<String>,
+    book: Option<String>,
 ) -> Result<db::ImportResult, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
     let text = transfer::decode_text(&bytes);
@@ -226,8 +275,8 @@ fn import_words(
     if entries.is_empty() {
         return Err("文件里没有找到单词".into());
     }
-    let tag = tag.as_deref().and_then(db::normalize_tag);
-    db::import_entries(&*state.conn()?, &entries, db::now_secs(), tag.as_deref())
+    let book = book.as_deref().and_then(db::normalize_book);
+    db::import_entries(&*state.conn()?, &entries, db::now_secs(), book.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -272,7 +321,12 @@ pub fn run() {
             review_word,
             undo_review,
             set_word_flags,
-            set_word_tags,
+            set_word_books,
+            list_books,
+            create_book,
+            rename_book,
+            delete_book,
+            add_word_to_book,
             reset_progress,
             review_stats,
             export_words,

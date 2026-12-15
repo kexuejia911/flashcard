@@ -29,8 +29,8 @@ export interface Word {
   flagged: boolean;
   /** 词性 / 中文释义 / 英文释义是自己改过的（不是词库原样） */
   customized: boolean;
-  /** 标签（按名字排序） */
-  tags: string[];
+  /** 单词本（按新建顺序） */
+  books: BookRef[];
 }
 
 /** 卡片类型（复习方式）：0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写 */
@@ -238,44 +238,74 @@ export const isLeech = (w: Word) => lapses(w) >= LEECH_LAPSES;
 /** 重置复习进度：所有卡变回新卡（复习记录保留，统计不变） */
 export const resetProgress = (id: number) => invoke<Word>("reset_progress", { id });
 
-/** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
-/** 把单词的标签换成 `tags`（后端会整理标签名、去重） */
-export const setWordTags = (id: number, tags: string[]) => invoke<Word>("set_word_tags", { id, tags });
-
-/** 标签最长多少个字（和后端 db::TAG_MAX_CHARS 一致） */
-export const TAG_MAX_CHARS = 20;
-
-/** 所有用到的标签和各自的单词数，按名字排序（忽略大小写合并） */
-export function allTags(words: Word[]): { name: string; count: number }[] {
-  const map = new Map<string, { name: string; count: number }>();
-  for (const w of words)
-    for (const tag of w.tags) {
-      const key = tag.toLowerCase();
-      const entry = map.get(key) ?? { name: tag, count: 0 };
-      entry.count++;
-      map.set(key, entry);
-    }
-  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "zh"));
+/** 单词所在的一个单词本 */
+export interface BookRef {
+  id: number;
+  name: string;
 }
 
-export const hasTag = (w: Word, tag: string) => w.tags.some((t) => t.toLowerCase() === tag.toLowerCase());
+/** 单词本，带单词数和今天要复习几张卡 */
+export interface Book {
+  id: number;
+  name: string;
+  createdAt: number;
+  /** 里面有几个单词 */
+  words: number;
+  /** 今天要复习几张卡（按现在的设置算） */
+  due: number;
+}
 
-/** 复习范围：null 全部；"" 无标签；否则是某个标签 */
-export type ReviewScope = string | null;
+/** 单词本名字最长多少个字（和后端 db::BOOK_MAX_CHARS 一致） */
+export const BOOK_MAX_CHARS = 20;
 
-const SCOPE_KEY = "review.scope";
+/** 所有单词本，按新建顺序 */
+export const listBooks = () =>
+  invoke<Book[]>("list_books", {
+    since: startOfToday(),
+    until: endOfToday(),
+    newLimit: getNewLimit(),
+    cards: getCardKinds(),
+  });
 
-export function getReviewScope(): ReviewScope {
+export const createBook = (name: string) => invoke<Book>("create_book", { name });
+export const renameBook = (id: number, name: string) => invoke<Book>("rename_book", { id, name });
+/** 删除单词本：单词留着 */
+export const deleteBook = (id: number) => invoke<void>("delete_book", { id });
+
+/** 往单词本里加词：单词已有就放进去，没有就新建再放进去。返回 [单词, 是不是新建的] */
+export const addWordToBook = (book: number, word: string) =>
+  invoke<[Word, boolean]>("add_word_to_book", { book, word });
+
+/** 把单词所在的单词本换成 `books`（单词本 id） */
+export const setWordBooks = (id: number, books: number[]) => invoke<Word>("set_word_books", { id, books });
+
+export const inBook = (w: Word, book: number) => w.books.some((b) => b.id === book);
+
+/** 复习范围 / 单词页的单词本筛选：null 全部；0 不在任何单词本里的（NO_BOOK）；否则是单词本 id */
+export type BookScope = number | null;
+export const NO_BOOK = 0;
+
+/** 从 localStorage 读范围，认不出的当全部 */
+export function readScope(key: string): BookScope {
   try {
-    const v = JSON.parse(localStorage.getItem(SCOPE_KEY) ?? "null");
-    return typeof v === "string" ? v : null;
+    const v = JSON.parse(localStorage.getItem(key) ?? "null");
+    return typeof v === "number" ? v : null;
   } catch {
     return null;
   }
 }
 
-export const setReviewScope = (scope: ReviewScope) => localStorage.setItem(SCOPE_KEY, JSON.stringify(scope));
+export const writeScope = (key: string, scope: BookScope) => localStorage.setItem(key, JSON.stringify(scope));
 
+/** 选的单词本已经删了就当全部 */
+export const validScope = (scope: BookScope, books: { id: number }[]) =>
+  scope === null || scope === NO_BOOK || books.some((b) => b.id === scope) ? scope : null;
+
+const SCOPE_KEY = "review.scope";
+export const getReviewScope = () => readScope(SCOPE_KEY);
+export const setReviewScope = (scope: BookScope) => writeScope(SCOPE_KEY, scope);
+
+/** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
 export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?: boolean }) =>
   invoke<Word>("set_word_flags", { id, suspended: flags.suspended ?? null, flagged: flags.flagged ?? null });
 
@@ -309,7 +339,7 @@ export const updateWord = (id: number, fields: WordFields) =>
 export function matchesQuery(w: Word, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [w.word, w.pos, w.meaning, w.meaningEn, w.example, w.exampleZh, w.note, ...w.tags].some((s) =>
+  return [w.word, w.pos, w.meaning, w.meaningEn, w.example, w.exampleZh, w.note, ...w.books.map((b) => b.name)].some((s) =>
     s.toLowerCase().includes(q),
   );
 }
@@ -329,9 +359,9 @@ export interface ImportResult {
 export const exportWords = (path: string) => invoke<number>("export_words", { path });
 
 /** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
-/** 导入；`tag` 非空时给这一批单词都加上这个标签（已经有的单词也加） */
-export const importWords = (path: string, tag: string) =>
-  invoke<ImportResult>("import_words", { path, tag: tag.trim() || null });
+/** 导入；`book` 非空时把这一批单词都加到这个单词本（已经有的单词也加） */
+export const importWords = (path: string, book: string) =>
+  invoke<ImportResult>("import_words", { path, book: book.trim() || null });
 
 /** 丢掉自己改过的词性 / 中英文释义，恢复成词库内容 */
 export const resetWordContent = (id: number) => invoke<Word>("reset_word_content", { id });

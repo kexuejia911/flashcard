@@ -31,10 +31,14 @@ export function trError(e: unknown): string {
     const [, word, sugg] = notInDict;
     return `"${word}" is not in the dictionary` + (sugg ? `. Did you mean: ${sugg.split("、").join(", ")}?` : "");
   }
+  const dupBook = msg.match(/^已经有叫「(.+?)」的单词本了$/);
+  if (dupBook) return `A word list named "${dupBook[1]}" already exists`;
   const exact: Record<string, string> = {
     单词不能为空: "The word can't be empty",
     这个单词已经存在: "This word already exists",
     单词不存在: "Word not found",
+    单词本名字不能为空: "The word list name can't be empty",
+    单词本不存在: "Word list not found",
     没有可以撤销的评分: "Nothing to undo",
     文件里没有找到单词: "No words found in the file",
     数据库被锁住了: "The database is locked",

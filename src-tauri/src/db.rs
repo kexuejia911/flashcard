@@ -4,7 +4,8 @@
 //! 词库里没有的词不能添加。`words` 里的 pos / meaning 是用户改过的内容，NULL 表示用词库的；
 //! 例句、例句翻译、备注都是用户自己写的。删单词时这些一起删掉。
 //! 真人发音缓存在 `audio_cache`（按单词一条，删单词时不删），第一次播放时才下载。
-//! 标签存在 `word_tags`（一个词可以有多个），没有单独的标签表：有词用着的标签就存在。
+//! 单词本存在 `books`，单词和单词本的关系在 `word_books`（一个词可以在几个单词本里）。单词本可以是空的；
+//! 删单词本只删单词本和关系，单词留着。
 
 use crate::ecdict;
 use crate::srs::{Phase, SrsState};
@@ -43,8 +44,26 @@ pub struct Word {
     pub suspended: bool,
     /// 用户加了星标
     pub flagged: bool,
-    /// 标签（按名字排序）
-    pub tags: Vec<String>,
+    /// 所在的单词本（按新建顺序）
+    pub books: Vec<BookRef>,
+}
+
+/// 单词所在的一个单词本
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BookRef {
+    pub id: i64,
+    pub name: String,
+}
+
+/// 单词本
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Book {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    /// 里面有几个单词（含已暂停的）
+    pub words: i64,
 }
 
 /// 卡片类型：一个词按复习方式分成几张卡，各自安排复习。
@@ -133,12 +152,17 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             reviewed_at  INTEGER NOT NULL
         );
         CREATE INDEX idx_review_log_word ON review_log(word_id);
-        CREATE TABLE word_tags (
-            word_id  INTEGER NOT NULL REFERENCES words(id),
-            tag      TEXT    NOT NULL COLLATE NOCASE,
-            PRIMARY KEY (word_id, tag)
+        CREATE TABLE books (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+            created_at  INTEGER NOT NULL
         );
-        CREATE INDEX idx_word_tags_tag ON word_tags(tag);
+        CREATE TABLE word_books (
+            word_id  INTEGER NOT NULL REFERENCES words(id),
+            book_id  INTEGER NOT NULL REFERENCES books(id),
+            PRIMARY KEY (word_id, book_id)
+        );
+        CREATE INDEX idx_word_books_book ON word_books(book_id);
         PRAGMA user_version = 1;
         COMMIT;",
     )
@@ -198,62 +222,171 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         cards: Vec::new(),
         suspended: r.get(9)?,
         flagged: r.get(10)?,
-        tags: Vec::new(),
+        books: Vec::new(),
     })
 }
 
-/// 读出标签，按单词分组（`word_id` 为 None 时读全部）
-fn load_tags(
+/// 读出单词所在的单词本，按单词分组（`word_id` 为 None 时读全部）
+fn load_books(
     conn: &Connection,
     word_id: Option<i64>,
-) -> rusqlite::Result<std::collections::HashMap<i64, Vec<String>>> {
+) -> rusqlite::Result<std::collections::HashMap<i64, Vec<BookRef>>> {
     let mut stmt = conn.prepare(
-        "SELECT word_id, tag FROM word_tags WHERE ?1 IS NULL OR word_id = ?1
-         ORDER BY word_id, tag COLLATE NOCASE",
+        "SELECT wb.word_id, b.id, b.name FROM word_books wb JOIN books b ON b.id = wb.book_id
+         WHERE ?1 IS NULL OR wb.word_id = ?1
+         ORDER BY wb.word_id, b.id",
     )?;
-    let rows = stmt.query_map([word_id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
-    let mut map: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    let rows = stmt.query_map([word_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            BookRef {
+                id: r.get(1)?,
+                name: r.get(2)?,
+            },
+        ))
+    })?;
+    let mut map: std::collections::HashMap<i64, Vec<BookRef>> = std::collections::HashMap::new();
     for row in rows {
-        let (id, tag) = row?;
-        map.entry(id).or_default().push(tag);
+        let (id, book) = row?;
+        map.entry(id).or_default().push(book);
     }
     Ok(map)
 }
 
-/// 标签最长多少个字
-pub const TAG_MAX_CHARS: usize = 20;
+/// 单词本名字最长多少个字
+pub const BOOK_MAX_CHARS: usize = 20;
 
-/// 整理标签名：去掉首尾空格、合并连续空格、去掉分隔符（逗号、分号、顿号，CSV 里用来隔开多个标签），
+/// 整理单词本名：去掉首尾空格、合并连续空格、去掉分隔符（逗号、分号、顿号，CSV 里用来隔开几个单词本），
 /// 太长的截断。整理完是空的返回 None。
-pub fn normalize_tag(tag: &str) -> Option<String> {
-    let cleaned: String = tag
+pub fn normalize_book(book: &str) -> Option<String> {
+    let cleaned: String = book
         .chars()
         .map(|c| if ",;，；、".contains(c) { ' ' } else { c })
         .collect();
     let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut: String = joined.chars().take(TAG_MAX_CHARS).collect();
+    let cut: String = joined.chars().take(BOOK_MAX_CHARS).collect();
     let cut = cut.trim().to_string();
     (!cut.is_empty()).then_some(cut)
 }
 
-/// 给单词加上标签（已有的不重复加，忽略大小写）
-fn add_tags(conn: &Connection, id: i64, tags: &[String]) -> rusqlite::Result<()> {
-    for t in tags.iter().filter_map(|t| normalize_tag(t)) {
-        conn.execute(
-            "INSERT OR IGNORE INTO word_tags (word_id, tag) VALUES (?1, ?2)",
-            params![id, t],
-        )?;
+/// 所有单词本，按新建顺序（「第一课」「第二课」这样的能排对）
+pub fn list_books(conn: &Connection) -> rusqlite::Result<Vec<Book>> {
+    let mut stmt = conn.prepare(
+        "SELECT b.id, b.name, b.created_at, COUNT(wb.word_id) FROM books b
+         LEFT JOIN word_books wb ON wb.book_id = b.id
+         GROUP BY b.id ORDER BY b.id",
+    )?;
+    stmt.query_map([], |r| {
+        Ok(Book {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            created_at: r.get(2)?,
+            words: r.get(3)?,
+        })
+    })?
+    .collect()
+}
+
+fn get_book(conn: &Connection, id: i64) -> Result<Book, WordError> {
+    list_books(conn)?
+        .into_iter()
+        .find(|b| b.id == id)
+        .ok_or(WordError::BookNotFound)
+}
+
+/// 按名字找单词本的 id（忽略大小写）
+fn book_id_by_name(conn: &Connection, name: &str) -> rusqlite::Result<Option<i64>> {
+    conn.query_row("SELECT id FROM books WHERE name = ?1", [name], |r| r.get(0))
+        .optional()
+}
+
+/// 新建单词本。名字会整理；重名（忽略大小写）报错。
+pub fn create_book(conn: &Connection, name: &str, now: i64) -> Result<Book, WordError> {
+    let name = normalize_book(name).ok_or(WordError::BookEmpty)?;
+    if book_id_by_name(conn, &name)?.is_some() {
+        return Err(WordError::BookDuplicate(name));
+    }
+    conn.execute(
+        "INSERT INTO books (name, created_at) VALUES (?1, ?2)",
+        params![name, now],
+    )?;
+    get_book(conn, conn.last_insert_rowid())
+}
+
+/// 按名字找单词本，没有就新建（导入时用）
+fn book_by_name_or_create(
+    conn: &Connection,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(name) = normalize_book(name) else {
+        return Ok(None);
+    };
+    if let Some(id) = book_id_by_name(conn, &name)? {
+        return Ok(Some(id));
+    }
+    conn.execute(
+        "INSERT INTO books (name, created_at) VALUES (?1, ?2)",
+        params![name, now],
+    )?;
+    Ok(Some(conn.last_insert_rowid()))
+}
+
+/// 改名。只改大小写也行；和别的单词本重名报错。
+pub fn rename_book(conn: &Connection, id: i64, name: &str) -> Result<Book, WordError> {
+    get_book(conn, id)?;
+    let name = normalize_book(name).ok_or(WordError::BookEmpty)?;
+    if book_id_by_name(conn, &name)?.is_some_and(|other| other != id) {
+        return Err(WordError::BookDuplicate(name));
+    }
+    conn.execute(
+        "UPDATE books SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    get_book(conn, id)
+}
+
+/// 删除单词本：只删单词本和单词的归属，单词和复习进度都留着。
+pub fn delete_book(conn: &Connection, id: i64) -> Result<(), WordError> {
+    get_book(conn, id)?;
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        conn.execute("DELETE FROM word_books WHERE book_id = ?1", [id])?;
+        conn.execute("DELETE FROM books WHERE id = ?1", [id])
+    })();
+    match res {
+        Ok(_) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e.into());
+        }
     }
     Ok(())
 }
 
-/// 把单词的标签换成 `tags`（会整理标签名、去重）。返回改完的单词。
-pub fn set_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<Word, WordError> {
+/// 把单词放进单词本（已经在的不重复）
+fn link_book(conn: &Connection, word_id: i64, book_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO word_books (word_id, book_id) VALUES (?1, ?2)",
+        params![word_id, book_id],
+    )?;
+    Ok(())
+}
+
+/// 把单词所在的单词本换成 `book_ids`（只认已有的单词本，不存在的忽略）。返回改完的单词。
+pub fn set_books(conn: &Connection, id: i64, book_ids: &[i64]) -> Result<Word, WordError> {
     get_word(conn, id)?.ok_or(WordError::NotFound)?;
     conn.execute_batch("BEGIN")?;
     let res = (|| {
-        conn.execute("DELETE FROM word_tags WHERE word_id = ?1", [id])?;
-        add_tags(conn, id, tags)
+        conn.execute("DELETE FROM word_books WHERE word_id = ?1", [id])?;
+        for b in book_ids {
+            conn.execute(
+                "INSERT OR IGNORE INTO word_books (word_id, book_id)
+                 SELECT ?1, id FROM books WHERE id = ?2",
+                params![id, b],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
     })();
     match res {
         Ok(()) => conn.execute_batch("COMMIT")?,
@@ -265,12 +398,36 @@ pub fn set_tags(conn: &Connection, id: i64, tags: &[String]) -> Result<Word, Wor
     get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
-/// 单词在不在复习范围里：None 全部；Some("") 没有标签的；Some(标签) 有这个标签的（忽略大小写）
-pub fn in_scope(w: &Word, scope: Option<&str>) -> bool {
+/// 往单词本里加词：单词已经有（忽略大小写）就放进单词本，没有就新建（要在词库里）再放进去。
+/// 返回单词和是不是新建的。
+pub fn add_word_to_book(
+    conn: &Connection,
+    book_id: i64,
+    word: &str,
+) -> Result<(Word, bool), WordError> {
+    get_book(conn, book_id)?;
+    let existing: Option<i64> = conn
+        .query_row("SELECT id FROM words WHERE word = ?1", [word.trim()], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let (id, created) = match existing {
+        Some(id) => (id, false),
+        None => (add_word(conn, word, "", "")?.id, true),
+    };
+    link_book(conn, id, book_id)?;
+    Ok((get_word(conn, id)?.ok_or(WordError::NotFound)?, created))
+}
+
+/// 复习范围的「不在任何单词本里」
+pub const SCOPE_NO_BOOK: i64 = 0;
+
+/// 单词在不在复习范围里：None 全部；Some(0) 不在任何单词本里的；Some(id) 在这个单词本里的
+pub fn in_scope(w: &Word, scope: Option<i64>) -> bool {
     match scope {
         None => true,
-        Some("") => w.tags.is_empty(),
-        Some(t) => w.tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()),
+        Some(SCOPE_NO_BOOK) => w.books.is_empty(),
+        Some(id) => w.books.iter().any(|b| b.id == id),
     }
 }
 
@@ -344,10 +501,10 @@ pub fn list_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
     ))?;
     let mut words: Vec<Word> = stmt.query_map([], row_to_word)?.collect::<Result<_, _>>()?;
     let mut cards = load_cards(conn, None)?;
-    let mut tags = load_tags(conn, None)?;
+    let mut books = load_books(conn, None)?;
     for w in &mut words {
         w.cards = cards.remove(&w.id).unwrap_or_default();
-        w.tags = tags.remove(&w.id).unwrap_or_default();
+        w.books = books.remove(&w.id).unwrap_or_default();
     }
     Ok(words)
 }
@@ -359,7 +516,7 @@ pub fn get_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
     Ok(match w {
         Some(mut w) => {
             w.cards = load_cards(conn, Some(id))?.remove(&id).unwrap_or_default();
-            w.tags = load_tags(conn, Some(id))?.remove(&id).unwrap_or_default();
+            w.books = load_books(conn, Some(id))?.remove(&id).unwrap_or_default();
             Some(w)
         }
         None => None,
@@ -376,6 +533,9 @@ pub enum WordError {
     },
     Duplicate,
     NotFound,
+    BookEmpty,
+    BookDuplicate(String),
+    BookNotFound,
     Db(String),
 }
 
@@ -392,6 +552,9 @@ impl std::fmt::Display for WordError {
             }
             WordError::Duplicate => write!(f, "这个单词已经存在"),
             WordError::NotFound => write!(f, "单词不存在"),
+            WordError::BookEmpty => write!(f, "单词本名字不能为空"),
+            WordError::BookDuplicate(name) => write!(f, "已经有叫「{name}」的单词本了"),
+            WordError::BookNotFound => write!(f, "单词本不存在"),
             WordError::Db(e) => write!(f, "数据库错误：{e}"),
         }
     }
@@ -625,7 +788,7 @@ pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>>
         let res = (|| {
             conn.execute("DELETE FROM review_log WHERE word_id = ?1", [id])?;
             conn.execute("DELETE FROM review_state WHERE word_id = ?1", [id])?;
-            conn.execute("DELETE FROM word_tags WHERE word_id = ?1", [id])?;
+            conn.execute("DELETE FROM word_books WHERE word_id = ?1", [id])?;
             conn.execute("DELETE FROM words WHERE id = ?1", [id])
         })();
         match res {
@@ -660,7 +823,7 @@ pub fn review_queue(
     until: i64,
     new_limit: Option<i64>,
     kinds: &[u8],
-    scope: Option<&str>,
+    scope: Option<i64>,
 ) -> rusqlite::Result<Vec<QueueItem>> {
     let mut words = list_words(conn)?;
     // 每日新卡上限是所有范围共用的（new_learned_since 不看范围）
@@ -982,13 +1145,13 @@ pub struct ImportResult {
     pub not_found: Vec<String>,
 }
 
-/// 批量导入。已存在的单词（不区分大小写）跳过，不覆盖内容和进度，只补上标签；词库里没有的词也跳过；
-/// 整批在一个事务里。`tag` 是导入时给这一批单词统一加的标签（已存在的也加）。
+/// 批量导入。已存在的单词（不区分大小写）跳过，不覆盖内容和进度，只加到单词本；词库里没有的词也跳过；
+/// 整批在一个事务里。`book` 是导入时这一批单词统一加到的单词本（已存在的也加）。
 pub fn import_entries(
     conn: &Connection,
     entries: &[crate::transfer::Entry],
     now: i64,
-    tag: Option<&str>,
+    book: Option<&str>,
 ) -> rusqlite::Result<ImportResult> {
     let mut result = ImportResult::default();
     conn.execute_batch("BEGIN")?;
@@ -1009,20 +1172,26 @@ pub fn import_entries(
                     e.flagged
                 ],
             )?;
-            let mut tags = e.tags.clone();
-            tags.extend(tag.map(str::to_string));
+            let mut book_ids = Vec::new();
+            for name in e.books.iter().map(String::as_str).chain(book) {
+                book_ids.extend(book_by_name_or_create(conn, name, now)?);
+            }
             if inserted == 0 {
                 let id: i64 = conn.query_row(
                     "SELECT id FROM words WHERE word = ?1",
                     [e.word.trim()],
                     |r| r.get(0),
                 )?;
-                add_tags(conn, id, &tags)?;
+                for b in &book_ids {
+                    link_book(conn, id, *b)?;
+                }
                 result.skipped += 1;
                 continue;
             }
             let id = conn.last_insert_rowid();
-            add_tags(conn, id, &tags)?;
+            for b in &book_ids {
+                link_book(conn, id, *b)?;
+            }
             // 文件里空着的词性 / 释义用词库的；和词库不一样的才算用户改过的
             let or_base = |v: &str, auto: &str| {
                 if v.trim().is_empty() {
@@ -1577,61 +1746,125 @@ mod tests {
         assert_eq!(left, 1);
     }
 
-    #[test]
-    fn tags_are_normalized_and_scope_the_queue() {
-        let c = mem();
-        let a = add_word(&c, "apple", "", "").unwrap();
-        let b = add_word(&c, "banana", "", "").unwrap();
-        add_word(&c, "cat", "", "").unwrap();
-        let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let a = set_tags(&c, a.id, &tags(&["  水果 ", "四级", "水果", "", "CET4"])).unwrap();
-        assert_eq!(a.tags, vec!["CET4", "四级", "水果"]);
-        set_tags(&c, b.id, &tags(&["水果"])).unwrap();
-        assert_eq!(normalize_tag("a,b；c"), Some("a b c".into()));
-        assert_eq!(normalize_tag(" ，"), None);
-        assert_eq!(
-            normalize_tag(&"长".repeat(30)).unwrap().chars().count(),
-            TAG_MAX_CHARS
-        );
-
-        let q = |scope| names(review_queue(&c, 200, 500, None, &[0], scope).unwrap());
-        assert_eq!(q(None), vec!["apple", "banana", "cat"]);
-        assert_eq!(q(Some("水果")), vec!["apple", "banana"]);
-        assert_eq!(q(Some("cet4")), vec!["apple"], "忽略大小写");
-        assert_eq!(q(Some("")), vec!["cat"], "没有标签的");
-        assert!(q(Some("没有这个")).is_empty());
-
-        // 清空标签；删单词时标签一起删
-        assert!(set_tags(&c, b.id, &[]).unwrap().tags.is_empty());
-        delete_word(&c, a.id).unwrap();
-        let left: i64 = c
-            .query_row("SELECT COUNT(*) FROM word_tags", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(left, 0);
+    fn book_names(w: &Word) -> Vec<&str> {
+        w.books.iter().map(|b| b.name.as_str()).collect()
     }
 
     #[test]
-    fn import_adds_tags_to_new_and_existing_words() {
+    fn books_can_be_created_renamed_and_deleted() {
+        let c = mem();
+        let fruit = create_book(&c, "  水果 ", 10).unwrap();
+        assert_eq!(fruit.name, "水果");
+        assert_eq!(
+            create_book(&c, "水果", 11).unwrap_err(),
+            WordError::BookDuplicate("水果".into())
+        );
+        assert_eq!(
+            create_book(&c, " ，", 11).unwrap_err(),
+            WordError::BookEmpty
+        );
+        assert_eq!(normalize_book("a,b；c"), Some("a b c".into()));
+        assert_eq!(
+            normalize_book(&"长".repeat(30)).unwrap().chars().count(),
+            BOOK_MAX_CHARS
+        );
+        let cet = create_book(&c, "cet4", 12).unwrap();
+        // 只改大小写可以；和别的重名不行
+        assert_eq!(rename_book(&c, cet.id, "CET4").unwrap().name, "CET4");
+        assert!(matches!(
+            rename_book(&c, cet.id, "水果"),
+            Err(WordError::BookDuplicate(_))
+        ));
+
+        let apple = add_word(&c, "apple", "", "").unwrap();
+        set_books(&c, apple.id, &[fruit.id, cet.id, 999]).unwrap();
+        let apple = get_word(&c, apple.id).unwrap().unwrap();
+        assert_eq!(book_names(&apple), vec!["水果", "CET4"]);
+        let books = list_books(&c).unwrap();
+        assert_eq!(
+            books
+                .iter()
+                .map(|b| (b.name.as_str(), b.words))
+                .collect::<Vec<_>>(),
+            vec![("水果", 1), ("CET4", 1)]
+        );
+
+        // 删单词本：单词和进度留着，只是不在这个单词本里了
+        save_review(&c, apple.id, 0, &state(3), 9999, 3, 100).unwrap();
+        delete_book(&c, fruit.id).unwrap();
+        let apple = get_word(&c, apple.id).unwrap().unwrap();
+        assert_eq!(book_names(&apple), vec!["CET4"]);
+        assert_eq!(apple.cards.len(), 1);
+        assert_eq!(
+            delete_book(&c, fruit.id).unwrap_err(),
+            WordError::BookNotFound
+        );
+
+        // 删单词：单词本留着（变空）
+        delete_word(&c, apple.id).unwrap();
+        assert_eq!(list_books(&c).unwrap()[0].words, 0);
+    }
+
+    #[test]
+    fn add_word_to_book_creates_or_reuses_word() {
+        let c = mem();
+        let pets = create_book(&c, "宠物", 0).unwrap();
+        let cat = add_word(&c, "cat", "", "").unwrap();
+        let (w, created) = add_word_to_book(&c, pets.id, " CAT ").unwrap();
+        assert_eq!((w.id, created), (cat.id, false));
+        let (w, created) = add_word_to_book(&c, pets.id, "dog").unwrap();
+        assert!(created);
+        assert_eq!(book_names(&w), vec!["宠物"]);
+        assert!(matches!(
+            add_word_to_book(&c, pets.id, "doggo"),
+            Err(WordError::NotInDict { .. })
+        ));
+        assert_eq!(
+            add_word_to_book(&c, 999, "cat").unwrap_err(),
+            WordError::BookNotFound
+        );
+        assert_eq!(list_books(&c).unwrap()[0].words, 2);
+    }
+
+    #[test]
+    fn queue_scope_by_book() {
+        let c = mem();
+        let fruit = create_book(&c, "水果", 0).unwrap();
+        add_word_to_book(&c, fruit.id, "apple").unwrap();
+        add_word_to_book(&c, fruit.id, "banana").unwrap();
+        add_word(&c, "cat", "", "").unwrap();
+        let q = |scope| names(review_queue(&c, 200, 500, None, &[0], scope).unwrap());
+        assert_eq!(q(None), vec!["apple", "banana", "cat"]);
+        assert_eq!(q(Some(fruit.id)), vec!["apple", "banana"]);
+        assert_eq!(q(Some(SCOPE_NO_BOOK)), vec!["cat"]);
+        assert!(q(Some(999)).is_empty());
+    }
+
+    #[test]
+    fn import_adds_books_to_new_and_existing_words() {
         let c = mem();
         let cat = add_word(&c, "cat", "", "").unwrap();
+        create_book(&c, "动物", 0).unwrap();
         let entries = vec![
             crate::transfer::Entry {
                 word: "CAT".into(),
-                tags: vec!["动物".into()],
+                books: vec!["动物".into()],
                 ..Default::default()
             },
             crate::transfer::Entry {
                 word: "dog".into(),
-                tags: vec!["动物".into(), "宠物".into()],
+                books: vec!["动物".into(), "宠物".into()],
                 ..Default::default()
             },
         ];
         let r = import_entries(&c, &entries, 1000, Some("第一课")).unwrap();
         assert_eq!((r.added, r.skipped), (1, 1));
         let cat = get_word(&c, cat.id).unwrap().unwrap();
-        assert_eq!(cat.tags, vec!["动物", "第一课"]);
+        assert_eq!(book_names(&cat), vec!["动物", "第一课"]);
         let dog = get_word(&c, r.added_ids[0]).unwrap().unwrap();
-        assert_eq!(dog.tags, vec!["动物", "宠物", "第一课"]);
+        assert_eq!(book_names(&dog), vec!["动物", "第一课", "宠物"]);
+        // 没有的单词本自动建，已有的不重复建
+        assert_eq!(list_books(&c).unwrap().len(), 3);
     }
 
     #[test]
