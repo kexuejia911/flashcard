@@ -8,6 +8,14 @@
 
 一款纯本地的 Windows **英文单词记忆卡片**桌面软件。输入单词即可通过内置离线词库自动补全音标、词性与中英文释义，并基于 FSRS 算法智能安排复习。数据完全存储在本地，无需注册账号。
 
+### 下载安装
+
+1. 前往 [Releases](https://github.com/kexuejia911/flashcard/releases/latest) 下载安装包：`Flashcard_x.y.z_x64-setup.exe`（推荐）或 `Flashcard_x.y.z_x64_en-US.msi`。
+2. 运行安装程序。安装包未做代码签名，若 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
+3. 系统要求：Windows 10 / 11（64 位）。如系统缺少 WebView2 运行库，安装程序会自动联网安装。
+
+离线词库已随安装包附带，查词与复习无需联网；仅首次播放真人发音时需要网络。
+
 ### 核心功能
 
 - **离线词库查词**：添加单词只需输入英文（备注可选），无需联网即可获取音标、词性及中英文释义（基于 ECDICT）；未收录单词禁止添加，并给出拼写相近候选词。
@@ -89,6 +97,14 @@ cargo test --manifest-path src-tauri/Cargo.toml # 运行 Rust 单元测试
 ## English
 
 A local-first Windows desktop **English vocabulary flashcard** app. Enter any English word to auto-fill phonetics, parts of speech, and Chinese/English definitions from the bundled offline dictionary, and review on an adaptive FSRS schedule. All data stays on your device — no account required.
+
+### Download & Install
+
+1. Download an installer from [Releases](https://github.com/kexuejia911/flashcard/releases/latest): `Flashcard_x.y.z_x64-setup.exe` (recommended) or `Flashcard_x.y.z_x64_en-US.msi`.
+2. Run the installer. The installer is not code-signed, so if Windows SmartScreen shows "Windows protected your PC", click "More info → Run anyway".
+3. Requirements: Windows 10 / 11 (64-bit). If the WebView2 runtime is missing, the installer downloads and installs it automatically.
+
+The offline dictionary is bundled with the installer, so lookups and reviews work without internet; a connection is only needed the first time a recorded pronunciation is played.
 
 ### Features
 
