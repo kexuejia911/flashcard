@@ -22,27 +22,45 @@
 
 - **框架**：Tauri 2（Rust 后端 + Web 前端），打包出体积小的单个 Windows exe / 安装包
 - **前端**：TypeScript + React + Vite
-- **存储**：SQLite（通过 `tauri-plugin-sql` 或 Rust 侧 `rusqlite`），数据库文件放在 `%APPDATA%/flashcard/`
+- **存储**：SQLite，Rust 侧 `rusqlite`（bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<单词id>.mp3`
+- **网络**：Rust 侧 `reqwest`，只用于下载发音
 - **包管理**：pnpm
 
-## 核心功能（MVP）
+## 产品定位
 
-1. **卡组（Deck）管理**：新建、重命名、删除卡组
-2. **卡片（Card）管理**：正面 / 背面文本，增删改查，支持简单 Markdown
-3. **复习**：显示正面 → 翻面 → 按"重来 / 困难 / 良好 / 简单"评分
-4. **间隔重复调度**：先用 SM-2，之后可换 FSRS；调度逻辑写成纯函数，方便单测
-5. **导入导出**：CSV / JSON 导入导出，用于备份和批量建卡
+**英文单词**记忆卡片。每张卡 = 一个英文单词 + 词性 + 备注（释义、例句等都写在备注里）。
 
-后续可选：图片、标签、搜索、统计图表、快捷键复习、深色模式。
+## 功能
 
-## 数据模型（初稿）
+已完成：
+- 单词添加 / 删除（单词大小写不敏感去重；删除时同时删掉对应 mp3）
+- **读音（必须有）**：
+  - 添加单词时若联网，从有道发音接口 `dict.youdao.com/dictvoice?type=2&audio=<词>`（美音）下载 mp3 存到本地，之后离线也能播放
+  - 没有真人发音时，前端用 `speechSynthesis` 调 Windows 自带英文语音（David / Zira / Mark）朗读
+  - 列表里可点「获取真人发音」重试
+  - 注：dictionaryapi.dev 的音频链接已失效（403/404），不要再用
 
-- `decks(id, name, created_at)`
-- `cards(id, deck_id, front, back, created_at, updated_at)`
-- `review_state(card_id, due_at, interval, ease, reps, lapses)`
-- `review_log(id, card_id, rating, reviewed_at)`
+待做（按大致顺序）：
+1. 复习：显示单词 → 翻面看词性/备注 → 按"重来 / 困难 / 良好 / 简单"评分
+2. 间隔重复调度：先用 SM-2，之后可换 FSRS；调度逻辑写成纯函数，方便单测
+3. 编辑单词、搜索
+4. 导入导出：CSV / JSON，用于备份和批量建卡
+5. 图片（用户暂时不要，以后再说）
 
-改表结构时需写迁移，不要直接破坏已有用户数据。
+## 代码结构
+
+- `src-tauri/src/db.rs`：表结构迁移（`PRAGMA user_version`）与增删查，纯函数 + 内存库单测
+- `src-tauri/src/audio.rs`：下载真人发音
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / delete_word / fetch_audio / get_audio`
+- `src/api.ts`：前端调用封装 + 播放逻辑（mp3 字节经 `get_audio` 取回转 Blob 播放）
+- `src/App.tsx`：单词列表界面
+
+## 数据模型
+
+- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at)` —— 当前 schema 版本 1
+- 复习功能计划加：`review_state(word_id, due_at, interval, ease, reps, lapses)`、`review_log(id, word_id, rating, reviewed_at)`
+
+改表结构时在 `db::migrate` 里加新版本迁移，不要直接破坏已有用户数据。
 
 ## 常用命令
 
@@ -50,7 +68,6 @@
 pnpm install            # 安装依赖
 pnpm tauri dev          # 开发模式运行
 pnpm tauri build        # 打包 exe（输出在 src-tauri/target/release/）
-pnpm test               # 运行前端单测
 cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单测
 ```
 

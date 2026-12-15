@@ -1,14 +1,114 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod audio;
+mod db;
+
+use db::Word;
+use rusqlite::Connection;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{ipc::Response, Manager, State};
+
+struct AppState {
+    db: Mutex<Connection>,
+    /// 真人发音 mp3 的存放目录：<数据目录>/audio
+    audio_dir: PathBuf,
+    http: reqwest::Client,
+}
+
+impl AppState {
+    fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+        self.db.lock().map_err(|_| "数据库被锁住了".to_string())
+    }
+}
+
+/// 下载真人发音并存到本地。词典里没有该词时原样返回；网络错误时返回 Err。
+async fn fetch_and_store(state: &AppState, w: &Word) -> Result<Word, String> {
+    let Some(bytes) = audio::download(&state.http, &w.word).await? else {
+        return Ok(w.clone());
+    };
+    let name = format!("{}.mp3", w.id);
+    std::fs::write(state.audio_dir.join(&name), bytes).map_err(|e| e.to_string())?;
+    let conn = state.conn()?;
+    db::set_audio_file(&conn, w.id, Some(&name)).map_err(|e| e.to_string())?;
+    db::get_word(&conn, w.id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "单词不存在".to_string())
+}
+
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn list_words(state: State<'_, AppState>) -> Result<Vec<Word>, String> {
+    db::list_words(&*state.conn()?).map_err(|e| e.to_string())
+}
+
+/// 添加单词；联网时顺带下载真人发音，下载失败不影响添加。
+#[tauri::command]
+async fn add_word(
+    state: State<'_, AppState>,
+    word: String,
+    pos: String,
+    note: String,
+) -> Result<Word, String> {
+    let w = {
+        let conn = state.conn()?;
+        db::add_word(&conn, &word, &pos, &note).map_err(|e| e.to_string())?
+    };
+    Ok(fetch_and_store(&state, &w).await.unwrap_or(w))
+}
+
+/// 手动重新获取真人发音（例如添加时没联网）。
+#[tauri::command]
+async fn fetch_audio(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
+    let w = db::get_word(&*state.conn()?, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "单词不存在".to_string())?;
+    fetch_and_store(&state, &w)
+        .await
+        .map_err(|e| format!("获取发音失败（可能没联网）：{e}"))
+}
+
+/// 返回本地 mp3 的原始字节，前端转成 Blob 播放。
+#[tauri::command]
+fn get_audio(state: State<'_, AppState>, id: i64) -> Result<Response, String> {
+    let w = db::get_word(&*state.conn()?, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "单词不存在".to_string())?;
+    let file = w.audio_file.ok_or_else(|| "没有真人发音".to_string())?;
+    let bytes = std::fs::read(state.audio_dir.join(file)).map_err(|e| e.to_string())?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let deleted = db::delete_word(&*state.conn()?, id).map_err(|e| e.to_string())?;
+    if let Some(file) = deleted.and_then(|w| w.audio_file) {
+        let _ = std::fs::remove_file(state.audio_dir.join(file));
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let audio_dir = data_dir.join("audio");
+            std::fs::create_dir_all(&audio_dir)?;
+            let conn = Connection::open(data_dir.join("flashcard.db"))?;
+            db::migrate(&conn)?;
+            app.manage(AppState {
+                db: Mutex::new(conn),
+                audio_dir,
+                http: audio::http_client(),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_words,
+            add_word,
+            fetch_audio,
+            get_audio,
+            delete_word
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

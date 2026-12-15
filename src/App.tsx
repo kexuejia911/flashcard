@@ -1,49 +1,166 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Word, addWord, deleteWord, fetchAudio, listWords, playWord } from "./api";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+const POS_OPTIONS = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "pron.", "phr."];
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+function App() {
+  const [words, setWords] = useState<Word[]>([]);
+  const [word, setWord] = useState("");
+  const [pos, setPos] = useState("");
+  const [note, setNote] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const [fetchingId, setFetchingId] = useState<number | null>(null);
+  const wordInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    listWords()
+      .then(setWords)
+      .catch((e) => setMessage({ text: String(e), error: true }));
+  }, []);
+
+  async function onAdd(e: FormEvent) {
+    e.preventDefault();
+    if (!word.trim() || adding) return;
+    setAdding(true);
+    setMessage(null);
+    try {
+      const w = await addWord(word, pos, note);
+      setWords((ws) => [w, ...ws]);
+      setWord("");
+      setPos("");
+      setNote("");
+      setMessage({
+        text: w.audioFile
+          ? `已添加「${w.word}」，并下载了真人发音`
+          : `已添加「${w.word}」，没取到真人发音，将使用系统语音`,
+      });
+      wordInput.current?.focus();
+    } catch (err) {
+      setMessage({ text: String(err), error: true });
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  async function onDelete(id: number) {
+    if (confirmId !== id) {
+      setConfirmId(id);
+      return;
+    }
+    try {
+      await deleteWord(id);
+      setWords((ws) => ws.filter((w) => w.id !== id));
+    } catch (err) {
+      setMessage({ text: String(err), error: true });
+    } finally {
+      setConfirmId(null);
+    }
+  }
+
+  async function onFetchAudio(w: Word) {
+    setFetchingId(w.id);
+    try {
+      const updated = await fetchAudio(w.id);
+      setWords((ws) => ws.map((x) => (x.id === w.id ? updated : x)));
+      setMessage(
+        updated.audioFile
+          ? { text: `已下载「${w.word}」的真人发音` }
+          : { text: `词典里没有「${w.word}」的真人发音`, error: true },
+      );
+    } catch (err) {
+      setMessage({ text: String(err), error: true });
+    } finally {
+      setFetchingId(null);
+    }
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <main className="app">
+      <header>
+        <h1>我的单词</h1>
+        <span className="count">{words.length} 个</span>
+      </header>
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
+      <form className="add-form" onSubmit={onAdd}>
         <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
+          ref={wordInput}
+          className="word-input"
+          value={word}
+          onChange={(e) => setWord(e.target.value)}
+          placeholder="英文单词"
+          autoFocus
+          spellCheck={false}
         />
-        <button type="submit">Greet</button>
+        <input
+          className="pos-input"
+          value={pos}
+          onChange={(e) => setPos(e.target.value)}
+          placeholder="词性"
+          list="pos-options"
+        />
+        <datalist id="pos-options">
+          {POS_OPTIONS.map((p) => (
+            <option key={p} value={p} />
+          ))}
+        </datalist>
+        <input
+          className="note-input"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="备注（释义、例句…）"
+        />
+        <button type="submit" disabled={!word.trim() || adding}>
+          {adding ? "添加中…" : "添加"}
+        </button>
       </form>
-      <p>{greetMsg}</p>
+
+      {message && <p className={message.error ? "msg error" : "msg"}>{message.text}</p>}
+
+      {words.length === 0 ? (
+        <p className="empty">还没有单词，在上面添加一个吧。</p>
+      ) : (
+        <ul className="word-list">
+          {words.map((w) => (
+            <li key={w.id} onMouseLeave={() => confirmId === w.id && setConfirmId(null)}>
+              <button
+                className="play"
+                title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
+                onClick={() => playWord(w)}
+              >
+                🔊
+              </button>
+              <div className="info">
+                <div className="line">
+                  <span className="word">{w.word}</span>
+                  {w.pos && <span className="pos">{w.pos}</span>}
+                  <span className={w.audioFile ? "tag real" : "tag tts"}>
+                    {w.audioFile ? "真人" : "系统语音"}
+                  </span>
+                </div>
+                {w.note && <div className="note">{w.note}</div>}
+              </div>
+              {!w.audioFile && (
+                <button
+                  className="ghost"
+                  disabled={fetchingId === w.id}
+                  onClick={() => onFetchAudio(w)}
+                >
+                  {fetchingId === w.id ? "获取中…" : "获取真人发音"}
+                </button>
+              )}
+              <button
+                className={confirmId === w.id ? "danger confirm" : "danger"}
+                onClick={() => onDelete(w.id)}
+              >
+                {confirmId === w.id ? "确认删除" : "删除"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </main>
   );
 }
