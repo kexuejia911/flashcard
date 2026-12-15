@@ -14,6 +14,7 @@
 - **删除与重置**：删单词时同步删除用户内容与复习记录，**仅保留发音缓存**；重置进度只删 `review_state`，保留 `review_log`
 - **复习展示**：评分按钮**不显示「多久后再出现」**，卡片不显示稳定性；文档不写死 FSRS 复习间隔天数
 - **复习入口**：启动默认进复习开始页；开始复习后不可切换单词本
+- **挑战**：生存模式（3 条命、四选一，看词选义 / 看义选词 / 听音选词），只用学过的词出题，不写复习记录、不影响 FSRS
 - **正式发布前不做兼容**：表结构变更直接改 `db::init_schema`（`SCHEMA_VERSION` 保持 1）；备份格式、CSV 表头、localStorage 键、Tauri 命令名改名即彻底同步，不兼容旧格式，本地库用一次性脚本转换
 - **暂不做图片功能**
 
@@ -59,16 +60,18 @@
 | `i18n.ts` | `t("中文", "English")`、`plural`、`trError`（按固定文案/前缀翻译 Rust 中文错误，改 Rust 错误文案须同步） |
 | `MeaningSwitch.tsx` | 分段选择 `Segmented`、复习页「中 / EN」切换、`useMeaningLang` |
 | `Art.tsx` | `Logo`、`DoneArt`、`EmptyArt` 内联 SVG、`bookColor`、`KIND_ICONS` |
-| `App.tsx` | 左侧导航栏（`NAV` + 底部设置，复习徽标 >99 显示 `99+`，`onMouseDown` 阻止抢焦点）、`reviewing` 内存态、`useAutoZoom`（>1100×820 最高放大 1.6 倍） |
+| `App.tsx` | 左侧导航栏（`NAV`：复习、挑战、单词、单词本、统计 + 底部设置，复习徽标 >99 显示 `99+`，`onMouseDown` 阻止抢焦点）、`reviewing` 内存态、`useAutoZoom`（>1100×820 最高放大 1.6 倍） |
 | `Review.tsx` | 复习开始页（范围下拉、卡堆、开始/继续）、复习交互、拼写校验、学习等待倒计时、会话内撤销 |
 | `WordList.tsx` | 双栏单词列表、增删（`parseSuggest` 解析候选词，改 Rust `NotInDict` 文案须同步）、行内编辑 `EditRow`（`PosPicker`、`BookPicker`）、筛选排序；导出 `showBookInWordList` |
-| `Books.tsx` | 单词本管理与内置考试词表（`presetInfo`，导入/删除均二次确认）；删除当前复习范围时退回全部 |
+| `Books.tsx` | 单词本管理与内置考试词表（`presetInfo`，导入/删除单词本均用 `ConfirmDialog` 弹框确认）；删除当前复习范围时退回全部 |
+| `Dialog.tsx` | `ConfirmDialog`：原生 `<dialog>` 模态确认框（挂载即 `showModal`，Esc/点遮罩/取消走 `onCancel`；`danger` 时默认聚焦「取消」） |
+| `Challenge.tsx` / `survival.ts` | 生存挑战页 / 纯前端出题计分逻辑（`makeQuestion` 优先同词性干扰项、`answer`、`nextQuestion`、`finish`）；不写 `review_log`、不影响 FSRS。进行中的一局存在模块变量 `savedGame`，切页不丢。`survival.ts` 不能叫 `challenge.ts`（与 `Challenge.tsx` 仅大小写不同，tsc 报错） |
 | `Stats.tsx` | 统计卡片、状态分布条、近 30 天与未来 7 天纯 CSS 柱状图 |
 | `Settings.tsx` / `Transfer.tsx` | 设置分组面板与文件导入导出（`@tauri-apps/plugin-dialog`） |
 
 ### `localStorage` 键（无设置表）
 
-`review.newLimit`（默认 20）、`review.cards`（逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`review.retention`（0.7–0.97，默认 0.9）、`review.scope` / `words.book`（JSON：`null` 全部 / `0` 未加入单词本 / 单词本 id，`validScope` 校验）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（`zh`/`en`，默认 `zh`）、`ui.enFont`（`literata`/`andika`）、`audio.online`、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`fsrs.params`（JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`）。开机自启直接读系统注册表（`isEnabled()`）。
+`review.newLimit`（默认 20）、`review.cards`（逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`review.retention`（0.7–0.97，默认 0.9）、`review.scope` / `words.book`（JSON：`null` 全部 / `0` 未加入单词本 / 单词本 id，`validScope` 校验）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（`zh`/`en`，默认 `zh`）、`ui.enFont`（`literata`/`andika`）、`audio.online`、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`fsrs.params`（JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`）、`challenge.kinds`（逗号分隔 `word`/`meaning`/`audio`，默认全选）、`challenge.scope`（同 `review.scope`）、`challenge.best`（JSON：`{ score, streak }`）。开机自启直接读系统注册表（`isEnabled()`）。
 
 ## 数据模型与核心逻辑
 

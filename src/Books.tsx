@@ -1,6 +1,7 @@
 import { CSSProperties, FormEvent, useEffect, useState } from "react";
 import { Download, GalleryVerticalEnd, Pencil, Plus, Trash2 } from "lucide-react";
 import { EmptyArt, bookColor } from "./Art";
+import ConfirmDialog from "./Dialog";
 import {
   BOOK_MAX_CHARS,
   Book,
@@ -219,7 +220,7 @@ function PresetCard({
   msg: Msg | null;
   onImport: () => Promise<boolean>;
 }) {
-  // 导入要点两次（第一次显示要加多少个词）
+  // 导入前弹框确认（说明要加多少个词）
   const [confirm, setConfirm] = useState(false);
   const fresh = p.total - p.owned;
   const owned = p.total ? (p.owned / p.total) * 100 : 0;
@@ -237,25 +238,41 @@ function PresetCard({
         <span className="muted">
           {p.owned > 0 ? t(`已添加 ${p.owned} 词`, `${p.owned} added`) : t("未导入", "Not imported")}
         </span>
-        <button
-          className={confirm ? "small" : "ghost small"}
-          disabled={busy || fresh === 0}
-          onClick={() => {
-            if (!confirm) return setConfirm(true);
-            setConfirm(false);
-            void onImport();
-          }}
-          onMouseLeave={() => setConfirm(false)}
-        >
-          {!confirm && <Download size={15} />}
-          {fresh === 0
-            ? t("已全部添加", "All added")
-            : confirm
-              ? t(`确认导入 ${fresh} 个新词`, `Import ${plural(fresh, "new word")}`)
-              : t("导入", "Import")}
+        <button className="ghost small" disabled={busy || fresh === 0} onClick={() => setConfirm(true)}>
+          {fresh > 0 && <Download size={15} />}
+          {fresh === 0 ? t("已全部添加", "All added") : t("导入", "Import")}
         </button>
       </div>
       {msg && msg.text && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}
+      {confirm && (
+        <ConfirmDialog
+          title={t(`导入「${name}」词表`, `Import "${name}"`)}
+          confirmText={t(`导入 ${fresh} 个新词`, `Import ${plural(fresh, "new word")}`)}
+          onCancel={() => setConfirm(false)}
+          onConfirm={() => {
+            setConfirm(false);
+            void onImport();
+          }}
+        >
+          <p>
+            {t(
+              `将新增 ${fresh} 个单词（按词频从高到低），并加入单词本「${name}」。`,
+              `${plural(fresh, "new word")} will be added (most frequent first) to the word list "${name}".`,
+            )}
+            {p.owned > 0 &&
+              t(
+                `已有的 ${p.owned} 个单词不会重复添加，仅归入该单词本。`,
+                ` ${plural(p.owned, "existing word")} won't be duplicated, only added to the list.`,
+              )}
+          </p>
+          <p className="muted">
+            {t(
+              "新卡按每日新卡上限逐日释放，不会一次全部出现在复习中。",
+              "New cards are released daily up to your new card limit, not all at once.",
+            )}
+          </p>
+        </ConfirmDialog>
+      )}
     </li>
   );
 }
@@ -281,7 +298,7 @@ function BookCard({
 }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [word, setWord] = useState("");
-  // 删除要点两次（第一次变成「确认删除」）
+  // 删除前弹框确认
   const [confirm, setConfirm] = useState(false);
 
   async function rename(e: FormEvent) {
@@ -312,25 +329,14 @@ function BookCard({
               <button className="icon-btn" title={t("重命名", "Rename")} onClick={() => setRenaming(b.name)}>
                 <Pencil size={15} />
               </button>
-              {confirm ? (
-                <button
-                  className="danger confirm small"
-                  disabled={busy}
-                  onClick={onDelete}
-                  onMouseLeave={() => setConfirm(false)}
-                >
-                  {t("确认删除", "Confirm delete")}
-                </button>
-              ) : (
-                <button
-                  className="icon-btn danger-icon"
-                  disabled={busy}
-                  title={t("删除单词本（保留其中的单词与复习进度）", "Delete word list (words and review progress are kept)")}
-                  onClick={() => setConfirm(true)}
-                >
-                  <Trash2 size={15} />
-                </button>
-              )}
+              <button
+                className="icon-btn danger-icon"
+                disabled={busy}
+                title={t("删除单词本（保留其中的单词与复习进度）", "Delete word list (words and review progress are kept)")}
+                onClick={() => setConfirm(true)}
+              >
+                <Trash2 size={15} />
+              </button>
             </div>
           </>
         ) : (
@@ -388,6 +394,25 @@ function BookCard({
         </button>
       </form>
       {msg && msg.text && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}
+      {confirm && (
+        <ConfirmDialog
+          title={t(`删除单词本「${b.name}」？`, `Delete "${b.name}"?`)}
+          confirmText={t("删除", "Delete")}
+          danger
+          onCancel={() => setConfirm(false)}
+          onConfirm={() => {
+            setConfirm(false);
+            void onDelete();
+          }}
+        >
+          <p>
+            {t(
+              `只删除单词本本身，其中的 ${b.words} 个单词及复习进度都会保留。`,
+              `Only the list is deleted; its ${plural(b.words, "word")} and their review progress are kept.`,
+            )}
+          </p>
+        </ConfirmDialog>
+      )}
     </li>
   );
 }

@@ -58,6 +58,7 @@
   --shadow-sm: 0 1px 2px rgba(27, 34, 54, 0.06);
   --shadow-card: 0 1px 2px rgba(27, 34, 54, 0.05), 0 12px 32px -14px rgba(27, 34, 54, 0.24);
   --shadow-pop: 0 8px 28px rgba(27, 34, 54, 0.16);
+  --backdrop: rgba(27, 34, 54, 0.35); /* 弹框后面的遮罩 */
   --focus: 0 0 0 3px rgba(44, 75, 196, 0.2);
 
   /* 单词状态：一个色相由浅到深（没学过 → 学习中 → 巩固中 → 已掌握），对比度和色阶间距都校验过 */
@@ -123,6 +124,7 @@
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 34px -14px rgba(0, 0, 0, 0.7);
     --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.5);
+    --backdrop: rgba(0, 0, 0, 0.6);
     --focus: 0 0 0 3px rgba(110, 140, 255, 0.3);
 
     --st-new: #4a5265;
@@ -701,7 +703,8 @@ p.small svg {
   max-width: 800px;
 }
 
-.page-review {
+.page-review,
+.page-challenge {
   max-width: 780px;
   display: flex;
   flex-direction: column;
@@ -2566,6 +2569,345 @@ label.row {
   margin: 0 0 10px;
 }
 
+/* ---------- 确认弹框 ---------- */
+
+/* 原生 <dialog>：padding 放在里面两层，点到 dialog 本身（遮罩）才算点外面 */
+.confirm-dialog {
+  width: min(440px, calc(100vw - 48px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--rule-red);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  animation: deal 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.confirm-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.dialog-body {
+  padding: 18px 22px 6px;
+}
+
+.dialog-body h3 {
+  margin: 0 0 10px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.dialog-body p {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-3);
+}
+
+.dialog-body p.muted {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 22px 18px;
+}
+
+/* ---------- 挑战 ---------- */
+
+.challenge-start {
+  gap: 14px;
+}
+
+.challenge-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.challenge-rules {
+  margin: 0;
+  max-width: 460px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.challenge-kinds {
+  width: min(560px, 100%);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 4px 0;
+}
+
+.challenge-best {
+  display: flex;
+  gap: 22px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.challenge-best span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.challenge-best b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.challenge-start .hint {
+  margin: 0;
+  max-width: 420px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--warn-text);
+}
+
+.state-icon.gold {
+  background: var(--warn-soft);
+  color: var(--star);
+}
+
+/* 顶栏：命、得分、连对、第几题 */
+.challenge-hud {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  color: var(--text-2);
+  font-size: 13.5px;
+}
+
+.lives {
+  display: inline-flex;
+  gap: 3px;
+  color: var(--border-strong);
+}
+
+.lives .on {
+  color: var(--rule-red);
+}
+
+.hud-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.hud-item b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-item.hot,
+.hud-item.hot b {
+  color: var(--warn-text);
+}
+
+.challenge-body {
+  min-height: 0;
+}
+
+/* 四个选项，两列 */
+.choices {
+  width: 100%;
+  margin-top: 26px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.choice {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: normal;
+  text-align: left;
+  white-space: normal;
+}
+
+.choice:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.choice:disabled {
+  opacity: 1;
+}
+
+.choice kbd {
+  flex-shrink: 0;
+}
+
+.choice-text {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-en);
+  font-size: 19px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* 看词选义：选项是释义，字小一点，最多三行 */
+.choices.meanings .choice-text {
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: normal;
+  line-height: 1.5;
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.choices.meanings .choice-text:lang(en) {
+  font-family: var(--font-en);
+}
+
+/* 答完后正确的释义完整显示，不截断 */
+.choices.meanings .choice.correct .choice-text {
+  -webkit-line-clamp: unset;
+}
+
+.choice.correct {
+  border-color: var(--rate-good);
+  background: var(--ok-soft);
+  color: var(--ok-text);
+}
+
+.choice.wrong {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.choice.dim {
+  opacity: 0.5;
+}
+
+.challenge-answer {
+  animation: reveal 0.18s ease;
+}
+
+/* 答错后的提示和「下一题」：平时占着位置（隐藏），卡片不跳 */
+.challenge-next {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding: 10px 0 14px;
+  background: var(--bg);
+}
+
+.challenge-next.hidden {
+  visibility: hidden;
+}
+
+.feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.feedback.bad {
+  color: var(--danger-text);
+}
+
+/* 结算页 */
+.challenge-score {
+  margin-top: 8px;
+  font-family: var(--font-display);
+  font-size: 72px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: lining-nums;
+  color: var(--text);
+}
+
+.record-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn-text);
+  font-weight: 500;
+}
+
+.wrong-box {
+  width: min(520px, 100%);
+  margin-top: 18px;
+  text-align: left;
+}
+
+.wrong-box h3 {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.wrong-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.wrong-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 6px;
+}
+
+.wrong-list li + li {
+  border-top: 1px solid var(--rule-blue);
+}
+
+.wrong-word {
+  font-family: var(--font-en);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.wrong-list .phonetic {
+  flex-shrink: 0;
+}
+
+.wrong-meaning {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---------- 不同窗口大小 ---------- */
 
 /* 宽窗口：单词两栏，统计两栏 */
@@ -2624,7 +2966,8 @@ label.row {
   }
 
   .transfer-panel,
-  .kind-list {
+  .kind-list,
+  .choices {
     grid-template-columns: 1fr;
   }
 

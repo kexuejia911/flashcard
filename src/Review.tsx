@@ -771,7 +771,7 @@ export default function Review({
 }
 
 /** 释义：按选择显示中文或英文，没有时显示词性或提示 */
-function MeaningBlock({ w, lang }: { w: Word; lang: MeaningLang }) {
+export function MeaningBlock({ w, lang }: { w: Word; lang: MeaningLang }) {
   const meaning = shownMeaning(w, lang);
   if (meaning.text)
     return (
