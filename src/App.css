@@ -395,6 +395,65 @@ kbd {
   width: 100%;
 }
 
+/* 卡片类型标签（看英文想中文 / 听发音拼写 …） */
+.card-status .card-kind {
+  display: inline-block;
+  margin-right: 8px;
+  color: #6b7280;
+}
+
+/* 看中文想英文 / 看中文拼写：正面就是释义 */
+.card-front-meaning {
+  margin-top: 28px;
+  width: 100%;
+}
+
+.big-play.listen {
+  margin-top: 36px;
+  font-size: 34px;
+  padding: 14px 24px;
+}
+
+/* 拼写 */
+.spell-form {
+  margin-top: 24px;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  width: 100%;
+}
+
+.spell-form button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.spell-input {
+  width: min(360px, 100%);
+  font-size: 22px;
+  text-align: center;
+  letter-spacing: 0.5px;
+}
+
+.spell-result {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.spell-result.ok {
+  color: #1a8a5b;
+}
+
+.spell-result.bad {
+  color: #d13438;
+}
+
+.spell-result s {
+  color: #6b7280;
+  font-weight: 400;
+}
+
 .card-pos {
   color: #6b7280;
   font-style: italic;
@@ -415,7 +474,9 @@ kbd {
 /* 评分按钮贴在窗口底部，释义很长或窗口很矮时也不用滚动去找 */
 .ratings {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* 按钮数量不固定（拼对了没有「重来」，拼错了只有「继续」），平分一行 */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 14px;
   position: sticky;
@@ -1211,4 +1272,19 @@ button.star.on {
   margin-top: 2px;
   color: #6b7280;
   font-size: 16px;
+}
+
+/* 复习方式：四个勾选框排两列 */
+.kind-list {
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
+  gap: 10px 32px;
+}
+
+.kind-list .setting + .setting {
+  margin-top: 0;
+}
+
+.kind-list + p + .setting {
+  margin-top: 14px;
 }

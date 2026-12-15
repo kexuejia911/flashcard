@@ -54,12 +54,12 @@
 - `src/api.ts`：前端调用封装、播放逻辑（`get_audio` 取回 mp3 字节转成 Blob 播放，失败用系统语音）、本地设置（localStorage）、状态判断、时间格式化、搜索匹配
 - `src/App.tsx`：顶栏和「复习 / 单词 / 统计 / 设置」标签切换，界面语言状态也在这里；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`，含「恢复词库释义」「重置进度」（点两次确认）；词性用 `PosPicker` 点选，存的还是空格分隔的字符串，新选的接在后面）、搜索、星标 / 暂停、按状态筛选和排序
-- `src/Review.tsx`：复习界面、快捷键、例句高亮、星标（M）/ 暂停（S）、撤销（Ctrl+Z）。撤销靠前端在本次复习里记下每次评分或暂停前的单词（不跨会话）：评分用 `db::undo_review` 恢复状态并删掉该词最后一条日志，暂停就是取消暂停
-- `src/Settings.tsx`：设置页（界面语言、释义语言、每日新词上限、自动发音、真人发音开关），下面嵌着导入导出面板
+- `src/Review.tsx`：复习界面、快捷键、例句高亮、星标（M）/ 暂停（S）、撤销（Ctrl+Z）。队列项是 `{ word, card }`，按卡片类型渲染四种正面；拼写卡比对时忽略大小写、首尾空格，弯引号当直引号，拼错只能选重来、拼对不能选重来；在输入框里打字时不触发快捷键。看中文的两种翻面前不自动发音、R 不响（会泄露答案）。撤销靠前端在本次复习里记下每次评分或暂停前的队列项（不跨会话）：评分用 `db::undo_review` 恢复那张卡的状态并删掉那张卡最后一条日志，暂停就是取消暂停
+- `src/Settings.tsx`：设置页（界面语言、释义语言、复习方式（至少一种）、打乱顺序、每日新卡上限、自动发音、真人发音开关），下面嵌着导入导出面板
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 - `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）
 
-前端 localStorage 键：`review.newLimit`（每日新词上限，默认 20）、`review.autoPlay`、`audio.online`（真人发音开关）、`words.filter`、`words.sort`、`ui.lang`（界面语言 zh / en，默认 zh）、`meaning.lang`（释义显示 zh / en，默认 zh）。没有单独的设置表。
+前端 localStorage 键：`review.newLimit`（每日新卡上限，默认 20）、`review.cards`（选了的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（打乱顺序，默认开）、`review.autoPlay`、`audio.online`（真人发音开关）、`words.filter`、`words.sort`、`ui.lang`（界面语言 zh / en，默认 zh）、`meaning.lang`（释义显示 zh / en，默认 zh）。没有单独的设置表。
 
 ## 数据模型
 
@@ -68,12 +68,12 @@
   - `pos` / `meaning` / `meaning_en` 是**用户改过的内容**，NULL 表示用词库的（`row_to_word` 里补上，`Word.customized` 表示有没有改过）。保存编辑时和编辑前词库内容一样的存 NULL（`db::save_fields`），所以没动过的字段始终跟着词库；改拼写后自动换成新词的
   - `example` / `example_zh` / `note` 是用户自己写的
   - `suspended` 暂停：不进复习队列、不算进统计的四类和到期预测（统计里单独计数），进度保留；`flagged` 星标，只用于筛选
-  - 顽固词不存库，前端按 `lapses >= 4`（`LEECH_LAPSES`）现算
+  - 顽固词不存库，前端按各张卡里最大的 `lapses >= 4`（`LEECH_LAPSES`）现算
 - `audio_cache(id, word UNIQUE NOCASE, audio_file, updated_at)`：**只缓存发音**，按单词一条，删单词时不删。没有行 = 还没下载过；`audio_file` 为 NULL = 查过、有道没有这个词（不再请求）；网络错误不记（下次再试）。mp3 按 `id` 命名
-- `review_state(word_id PK, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：没有行就是新词。`phase` 1 学习中 / 2 复习 / 3 重新学习
-- `review_log(id, word_id, rating 1-4, reviewed_at)`
+- `review_state(word_id, card, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`，主键 `(word_id, card)`：每个词每种卡片类型一行，没有行就是这种卡还是新卡。`card` 0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写（`db::CARD_KINDS`）；`phase` 1 学习中 / 2 复习 / 3 重新学习。`Word.cards` 是已经开始学的卡
+- `review_log(id, word_id, card, rating 1-4, reviewed_at)`
 - 删除单词时，同一个事务里一并删除 `review_state` 和 `review_log`
-- 重置复习进度（`db::reset_progress`）只删 `review_state`，变回新词；`review_log` 保留，所以统计的历史次数不变。今天复习过又重置的词，今天再学不占新词名额（`new_learned_since` 按最早一次复习算）
+- 重置复习进度（`db::reset_progress`）删这个词所有的 `review_state`，全部变回新卡；`review_log` 保留，所以统计的历史次数不变。今天复习过又重置的卡，今天再学不占新卡名额（`new_learned_since` 按最早一次复习算）
 - 加词、改拼写、导入都要求词在词库里（`db::require_in_dict`，忽略大小写）；没有就报 `WordError::NotInDict`，带上 `db::suggest` 的候选（同首字母、长度差 ≤ 2、编辑距离 ≤ 2，按距离再按词频排，最多 5 个）
 
 ## 外部接口
@@ -85,7 +85,7 @@
 ## 导入导出要点
 
 - 文件路径由前端的系统对话框拿到，传给 Rust 命令；格式按扩展名判断（`.json` 备份，其余按表格）
-- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, meaningEn, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null, suspended, flagged }] }`；也接受直接是单词数组。字段都有默认值。不含 `review_log` 和 mp3
+- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, meaningEn, example, exampleZh, note, createdAt, cards: [{ card, dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step }], suspended, flagged }] }`；也接受直接是单词数组。字段都有默认值。不含 `review_log` 和 mp3
 - CSV 导出：UTF-8 带 BOM、CRLF、中文表头。导入：有能认出"单词"列的表头就按表头认列，否则第 1 列单词、第 2 列中文释义（表头 definition / 英文释义 认作英文释义）；Tab 分隔自动识别；不是 UTF-8 就按 GBK 解
 - `db::import_entries` 整批一个事务：已有单词跳过（不覆盖），文件内重复只保留第一个，词库里没有的词跳过（`ImportResult.notFound`）；文件里词性 / 中英文释义空着的用词库的，和词库不一样的才存成用户修改
 
@@ -97,21 +97,21 @@
 - 只有复习阶段选重来才计入 `lapses`；`reps` 是累计复习次数；学习 / 重学中 `interval_days` 为 0
 - 保证四个按钮的间隔严格递增（困难 < 良好 < 简单），间隔上限 100 年。`srs::previews` 只在单测里用
 - 没做间隔随机抖动（fuzz）
-- 队列由前端传入 `until`（本地时间今天结束的时刻），今天内到期的词当天都能复习。顺序：已到期的按到期时间在前，然后是新词（按添加顺序）
-- 前端：评分后如果新的到期时间还在今天（学习 / 重学步骤里），放回本轮队尾
-- 每日新词上限随 `review_queue` 传入 `newLimit` 和今天开始时刻 `since`；放出的新词数 = 上限 − 今天第一次复习的单词数（`db::new_learned_since`，按 `review_log` 里每个词最早的复习时间算）
-- 统计 `db::stats`：前端传本地时区偏移 `utcOffset`（秒），Rust 侧按本地日期分天。单词分 没学过 / 学习中（phase ≠ 2）/ 巩固中 / 已掌握（复习阶段且 `interval_days >= 21`，`MASTERED_DAYS`）；连续天数今天没复习时从昨天往前数
+- 每种卡片类型单独一份进度（`srs::schedule` 传的是那张卡的状态）。前端传 `cards`（设置里选的类型），队列、统计、单词页状态都只看选了的类型
+- 队列由前端传入 `until`（本地时间今天结束的时刻），今天内到期的卡当天都能复习。同一个词一天只出一张卡（类似 Anki 的兄弟卡）：学习 / 重学中的卡总是出；复习阶段的卡只出到期最早的一张，且这个词今天没复习过任何一张卡；新卡只给今天没复习过、也没有卡在队列里的词，取选了的类型里编号最小的还没学的一种。顺序：已到期的按到期时间在前，然后是新卡（按单词添加顺序）；前端开了打乱顺序就洗牌
+- 前端：评分后如果这张卡新的到期时间还在今天（学习 / 重学步骤里），放回本轮队尾
+- 每日新卡上限随 `review_queue` 传入 `newLimit` 和今天开始时刻 `since`；放出的新卡数 = 上限 − 今天第一次复习的卡数（`db::new_learned_since`，按 `review_log` 里每个 (词, 卡) 最早的复习时间算）
+- 统计 `db::stats`：前端传本地时区偏移 `utcOffset`（秒），Rust 侧按本地日期分天。单词状态（`db::word_status`，前端 `wordStatus` 同样规则）只看选了的类型：都没学过 → 没学过；有卡不在复习阶段 → 学习中；每种都学过且 `interval_days >= 21`（`MASTERED_DAYS`）→ 已掌握；其余 → 巩固中。到期预测按卡数。连续天数今天没复习时从昨天往前数
 
 ## 待做（大致顺序）
 
-1. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
-2. 单词本 / 标签：按词书或来源分组，只复习某一组
-3. 深色模式（跟随系统）
-4. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-5. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
-6. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-7. 预装词书（优先级低，用户觉得用的人不多）：用 ECDICT 的考试标签（中考 / 高考 / 四六级 / 考研 / 托福 / 雅思 / GRE）一键批量加词，需要在生成脚本里保留 `tag` 列
-8. 图片（用户暂时不要）
+1. 单词本 / 标签：按词书或来源分组，只复习某一组
+2. 深色模式（跟随系统）
+3. 复习提醒：有到期单词时弹系统通知，或常驻托盘
+4. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
+5. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+6. 预装词书（优先级低，用户觉得用的人不多）：用 ECDICT 的考试标签（中考 / 高考 / 四六级 / 考研 / 托福 / 雅思 / GRE）一键批量加词，需要在生成脚本里保留 `tag` 列
+7. 图片（用户暂时不要）
 
 ## 常用命令
 

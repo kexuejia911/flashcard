@@ -21,9 +21,8 @@ export interface Word {
   /** 已下载的真人发音文件名；还没下载过或没有真人发音为 null */
   audioFile: string | null;
   createdAt: number;
-  /** 下次复习时间（Unix 秒），null 表示新词 */
-  dueAt: number | null;
-  srs: SrsState | null;
+  /** 已经开始学的卡片（每种复习方式一张）；没有的类型就是还没学过 */
+  cards: Card[];
   /** 已暂停：不进复习队列，进度保留 */
   suspended: boolean;
   /** 加了星标 */
@@ -31,6 +30,60 @@ export interface Word {
   /** 词性 / 中文释义 / 英文释义是自己改过的（不是词库原样） */
   customized: boolean;
 }
+
+/** 卡片类型（复习方式）：0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写 */
+export type CardKind = 0 | 1 | 2 | 3;
+
+export const CARD_KINDS: CardKind[] = [0, 1, 2, 3];
+
+export const cardKindLabel = (k: CardKind) =>
+  [
+    t("看英文想中文", "English → meaning"),
+    t("看中文想英文", "Meaning → English"),
+    t("看中文拼写", "Spell from meaning"),
+    t("听发音拼写", "Spell from audio"),
+  ][k];
+
+export interface Card {
+  card: CardKind;
+  /** 下次复习时间（Unix 秒） */
+  dueAt: number;
+  srs: SrsState;
+}
+
+/** 复习队列里的一项：哪个词的哪种卡 */
+export interface QueueItem {
+  word: Word;
+  card: CardKind;
+}
+
+const CARD_KINDS_KEY = "review.cards";
+
+/** 设置里选的复习方式（至少一种），默认只有看英文想中文 */
+export function getCardKinds(): CardKind[] {
+  const kinds = (localStorage.getItem(CARD_KINDS_KEY) ?? "0")
+    .split(",")
+    .map(Number)
+    .filter((k): k is CardKind => (CARD_KINDS as number[]).includes(k));
+  return kinds.length ? [...new Set(kinds)].sort((a, b) => a - b) : [0];
+}
+
+export const setCardKinds = (kinds: CardKind[]) => localStorage.setItem(CARD_KINDS_KEY, kinds.join(","));
+
+const SHUFFLE_KEY = "review.shuffle";
+
+/** 复习时打乱顺序，几种复习方式混在一起出 */
+export const getShuffle = () => localStorage.getItem(SHUFFLE_KEY) !== "0";
+export const setShuffle = (on: boolean) => localStorage.setItem(SHUFFLE_KEY, on ? "1" : "0");
+
+/** 单词某种卡的状态；undefined 表示还没学过 */
+export const cardOf = (w: Word, k: CardKind) => w.cards.find((c) => c.card === k);
+
+/** 设置里选了的那几种卡里已经开始学的 */
+export const activeCards = (w: Word) => {
+  const kinds = getCardKinds();
+  return w.cards.filter((c) => kinds.includes(c.card));
+};
 
 export type Phase = "learning" | "review" | "relearning";
 
@@ -79,12 +132,22 @@ export function setNewLimit(n: number) {
   localStorage.setItem(NEW_LIMIT_KEY, String(n));
 }
 
-export const reviewQueue = () =>
-  invoke<Word[]>("review_queue", {
+/** 今天的复习队列；设置了打乱顺序时洗牌 */
+export async function reviewQueue(): Promise<QueueItem[]> {
+  const items = await invoke<QueueItem[]>("review_queue", {
     since: startOfToday(),
     until: endOfToday(),
     newLimit: getNewLimit(),
+    cards: getCardKinds(),
   });
+  if (getShuffle()) {
+    for (let i = items.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [items[i], items[j]] = [items[j], items[i]];
+    }
+  }
+  return items;
+}
 
 export interface Stats {
   total: number;
@@ -106,14 +169,21 @@ export interface Stats {
 }
 
 export const reviewStats = () =>
-  invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60 });
+  invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60, cards: getCardKinds() });
 
-export const reviewWord = (id: number, rating: 1 | 2 | 3 | 4) =>
-  invoke<Word>("review_word", { id, rating });
+export const reviewWord = (id: number, card: CardKind, rating: 1 | 2 | 3 | 4) =>
+  invoke<Word>("review_word", { id, card, rating });
 
-/** 撤销这个词最近一次评分，恢复成评分前的 `before`（复习页自己记着） */
-export const undoReview = (before: Word) =>
-  invoke<Word>("undo_review", { id: before.id, prev: before.srs, prevDueAt: before.dueAt });
+/** 撤销这张卡最近一次评分，恢复成评分前的 `before`（复习页自己记着） */
+export function undoReview(before: Word, card: CardKind) {
+  const prev = cardOf(before, card);
+  return invoke<Word>("undo_review", {
+    id: before.id,
+    card,
+    prev: prev?.srs ?? null,
+    prevDueAt: prev?.dueAt ?? null,
+  });
+}
 
 /** 把秒数格式化成"10分钟 / 3天 / 2.5个月 / 1.2年" */
 export function formatDuration(secs: number): string {
@@ -135,35 +205,51 @@ export const MASTERED_DAYS = 21;
 /** 单词所处的学习状态：没学过 / 学习中（含重新学习）/ 巩固中 / 已掌握 */
 export type WordStatus = "new" | "learning" | "young" | "mastered";
 
+/** 只看设置里选了的卡：都没学过 → 没学过；有卡在学习 / 重学步骤 → 学习中；
+ *  每种都学过且间隔都达到 21 天 → 已掌握；其余 → 巩固中（和后端 db::word_status 一致） */
 export function wordStatus(w: Word): WordStatus {
-  if (w.srs === null) return "new";
-  if (w.srs.phase !== "review") return "learning";
-  return w.srs.intervalDays >= MASTERED_DAYS ? "mastered" : "young";
+  const cards = activeCards(w);
+  if (cards.length === 0) return "new";
+  if (cards.some((c) => c.srs.phase !== "review")) return "learning";
+  const all = getCardKinds().every((k) => cardOf(w, k));
+  return all && cards.every((c) => c.srs.intervalDays >= MASTERED_DAYS) ? "mastered" : "young";
 }
 
-/** 今天（本地时间）之内到期，要复习的 */
-export const isDueToday = (w: Word) => !w.suspended && w.dueAt !== null && w.dueAt <= endOfToday();
+/** 最早的到期时间（只看选了的卡）；都没学过为 null */
+export function nextDue(w: Word): number | null {
+  const cards = activeCards(w);
+  return cards.length ? Math.min(...cards.map((c) => c.dueAt)) : null;
+}
 
-/** 忘了这么多次就算"顽固词"，提示用户加备注 / 例句帮助记忆 */
+/** 今天（本地时间）之内有卡到期，要复习的 */
+export const isDueToday = (w: Word) => {
+  const due = nextDue(w);
+  return !w.suspended && due !== null && due <= endOfToday();
+};
+
+/** 忘了这么多次就算"顽固词"，提示用户加备注 / 例句帮助记忆。按忘得最多的那张卡算 */
 export const LEECH_LAPSES = 4;
-export const isLeech = (w: Word) => (w.srs?.lapses ?? 0) >= LEECH_LAPSES;
+export const lapses = (w: Word) => Math.max(0, ...w.cards.map((c) => c.srs.lapses));
+export const isLeech = (w: Word) => lapses(w) >= LEECH_LAPSES;
 
-/** 重置复习进度：变回新词（复习记录保留，统计不变） */
+/** 重置复习进度：所有卡变回新卡（复习记录保留，统计不变） */
 export const resetProgress = (id: number) => invoke<Word>("reset_progress", { id });
 
 /** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
 export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?: boolean }) =>
   invoke<Word>("set_word_flags", { id, suspended: flags.suspended ?? null, flagged: flags.flagged ?? null });
 
-/** 单词列表里显示的复习状态 */
+/** 单词列表里显示的复习状态（只看选了的卡） */
 export function formatDue(w: Word): string {
-  if (w.dueAt === null || w.srs === null) return t("新词", "New");
-  if (w.srs.phase === "learning") return t("学习中", "Learning");
-  if (w.srs.phase === "relearning") return t("重新学习", "Relearning");
-  if (w.dueAt <= endOfToday()) return t("今天复习", "Due today");
+  const cards = activeCards(w);
+  const dueAt = nextDue(w);
+  if (dueAt === null) return t("新词", "New");
+  if (cards.some((c) => c.srs.phase === "relearning")) return t("重新学习", "Relearning");
+  if (cards.some((c) => c.srs.phase === "learning")) return t("学习中", "Learning");
+  if (dueAt <= endOfToday()) return t("今天复习", "Due today");
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
-  const due = new Date(w.dueAt * 1000);
+  const due = new Date(dueAt * 1000);
   due.setHours(0, 0, 0, 0);
   const days = Math.round((due.getTime() - startOfToday.getTime()) / 86_400_000);
   if (days === 1) return t("明天复习", "Due tomorrow");

@@ -36,14 +36,41 @@ pub struct Word {
     pub created_at: i64,
     /// 词性 / 中文释义 / 英文释义是用户改过的（不是词库原样）
     pub customized: bool,
-    /// 下次复习时间，Unix 秒；None 表示还没复习过的新词
-    pub due_at: Option<i64>,
-    /// 复习调度状态；None 表示新词
-    pub srs: Option<SrsState>,
+    /// 已经开始学的卡片（按卡片类型排序）；没有的类型就是还没学过
+    pub cards: Vec<Card>,
     /// 已暂停：不进复习队列，进度保留
     pub suspended: bool,
     /// 用户加了星标
     pub flagged: bool,
+}
+
+/// 卡片类型：一个词按复习方式分成几张卡，各自安排复习。
+/// 0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写
+pub const CARD_KINDS: [u8; 4] = [0, 1, 2, 3];
+
+/// 一张已经开始学的卡片
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub card: u8,
+    /// 下次复习时间，Unix 秒
+    pub due_at: i64,
+    pub srs: SrsState,
+}
+
+impl Word {
+    /// 某种卡片的状态；None 表示这种卡还没学过
+    pub fn card(&self, card: u8) -> Option<&Card> {
+        self.cards.iter().find(|c| c.card == card)
+    }
+}
+
+/// 复习队列里的一项：哪个词的哪种卡
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    pub word: Word,
+    pub card: u8,
 }
 
 /// 表结构版本。第一次发布前不写迁移：表结构有变化就直接改下面的建表语句
@@ -80,7 +107,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             flagged     INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE review_state (
-            word_id        INTEGER PRIMARY KEY REFERENCES words(id),
+            word_id        INTEGER NOT NULL REFERENCES words(id),
+            -- 卡片类型：0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写
+            card           INTEGER NOT NULL DEFAULT 0,
             due_at         INTEGER NOT NULL,
             phase          INTEGER NOT NULL,  -- 1 学习中 / 2 复习 / 3 重新学习
             step           INTEGER NOT NULL,
@@ -89,12 +118,14 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             stability      REAL    NOT NULL,
             difficulty     REAL    NOT NULL,
             interval_days  INTEGER NOT NULL,
-            last_review    INTEGER NOT NULL
+            last_review    INTEGER NOT NULL,
+            PRIMARY KEY (word_id, card)
         );
         CREATE INDEX idx_review_state_due ON review_state(due_at);
         CREATE TABLE review_log (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             word_id      INTEGER NOT NULL,
+            card         INTEGER NOT NULL DEFAULT 0,
             rating       INTEGER NOT NULL,
             reviewed_at  INTEGER NOT NULL
         );
@@ -127,36 +158,21 @@ pub fn attach_ecdict(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, a.audio_file,
-        w.created_at, rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
-        rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step, w.suspended, w.flagged,
+const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, a.audio_file, w.created_at,
+        w.meaning, w.example, w.example_zh, w.suspended, w.flagged,
         e.translation, e.phonetic, e.definition, w.meaning_en
     FROM words w
-    LEFT JOIN review_state rs ON rs.word_id = w.id
     LEFT JOIN ecdict.ecdict e ON e.word = w.word
     LEFT JOIN audio_cache a ON a.word = w.word";
 
+/// 读出一行单词（卡片状态另外用 [`load_cards`] 补上）
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
-    let due_at: Option<i64> = r.get(6)?;
-    let srs = match due_at {
-        Some(_) => Some(SrsState {
-            phase: Phase::from_i64(r.get(16)?),
-            step: r.get(17)?,
-            reps: r.get(7)?,
-            lapses: r.get(8)?,
-            stability: r.get(9)?,
-            difficulty: r.get(10)?,
-            interval_days: r.get(11)?,
-            last_review: r.get(12)?,
-        }),
-        None => None,
-    };
     let (auto_pos, auto_meaning) =
-        ecdict::format(&r.get::<_, Option<String>>(20)?.unwrap_or_default());
+        ecdict::format(&r.get::<_, Option<String>>(11)?.unwrap_or_default());
     let pos: Option<String> = r.get(2)?;
-    let meaning: Option<String> = r.get(13)?;
-    let meaning_en: Option<String> = r.get(23)?;
-    let auto_meaning_en = ecdict::format_en(&r.get::<_, Option<String>>(22)?.unwrap_or_default());
+    let meaning: Option<String> = r.get(6)?;
+    let meaning_en: Option<String> = r.get(14)?;
+    let auto_meaning_en = ecdict::format_en(&r.get::<_, Option<String>>(13)?.unwrap_or_default());
     Ok(Word {
         id: r.get(0)?,
         word: r.get(1)?,
@@ -165,16 +181,52 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         note: r.get(3)?,
         meaning: meaning.unwrap_or(auto_meaning),
         meaning_en: meaning_en.unwrap_or(auto_meaning_en),
-        example: r.get(14)?,
-        example_zh: r.get(15)?,
-        phonetic: ecdict::phonetic(&r.get::<_, Option<String>>(21)?.unwrap_or_default()),
+        example: r.get(7)?,
+        example_zh: r.get(8)?,
+        phonetic: ecdict::phonetic(&r.get::<_, Option<String>>(12)?.unwrap_or_default()),
         audio_file: r.get(4)?,
         created_at: r.get(5)?,
-        due_at,
-        srs,
-        suspended: r.get(18)?,
-        flagged: r.get(19)?,
+        cards: Vec::new(),
+        suspended: r.get(9)?,
+        flagged: r.get(10)?,
     })
+}
+
+/// 读出卡片状态，按单词分组（`word_id` 为 None 时读全部）
+fn load_cards(
+    conn: &Connection,
+    word_id: Option<i64>,
+) -> rusqlite::Result<std::collections::HashMap<i64, Vec<Card>>> {
+    let mut stmt = conn.prepare(
+        "SELECT word_id, card, due_at, reps, lapses, stability, difficulty, interval_days,
+                last_review, phase, step
+         FROM review_state WHERE ?1 IS NULL OR word_id = ?1 ORDER BY word_id, card",
+    )?;
+    let rows = stmt.query_map([word_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            Card {
+                card: r.get(1)?,
+                due_at: r.get(2)?,
+                srs: SrsState {
+                    reps: r.get(3)?,
+                    lapses: r.get(4)?,
+                    stability: r.get(5)?,
+                    difficulty: r.get(6)?,
+                    interval_days: r.get(7)?,
+                    last_review: r.get(8)?,
+                    phase: Phase::from_i64(r.get(9)?),
+                    step: r.get(10)?,
+                },
+            },
+        ))
+    })?;
+    let mut map: std::collections::HashMap<i64, Vec<Card>> = std::collections::HashMap::new();
+    for row in rows {
+        let (id, card) = row?;
+        map.entry(id).or_default().push(card);
+    }
+    Ok(map)
 }
 
 /// 暂停 / 恢复、加星标 / 取消星标；传 None 的不改。返回改完的单词。
@@ -195,7 +247,7 @@ pub fn set_flags(
     get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
-/// 重置复习进度：删掉复习状态，变回新词（按添加顺序重新排进新词里）。
+/// 重置复习进度：删掉所有卡片的复习状态，变回新词（按添加顺序重新排进新词里）。
 /// 复习记录 `review_log` 保留，统计里的历史次数不变；暂停、星标和用户写的内容都不动。
 pub fn reset_progress(conn: &Connection, id: i64) -> Result<Word, WordError> {
     get_word(conn, id)?.ok_or(WordError::NotFound)?;
@@ -208,13 +260,25 @@ pub fn list_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
     let mut stmt = conn.prepare(&format!(
         "{SELECT_WORD} ORDER BY w.created_at DESC, w.id DESC"
     ))?;
-    let rows = stmt.query_map([], row_to_word)?;
-    rows.collect()
+    let mut words: Vec<Word> = stmt.query_map([], row_to_word)?.collect::<Result<_, _>>()?;
+    let mut cards = load_cards(conn, None)?;
+    for w in &mut words {
+        w.cards = cards.remove(&w.id).unwrap_or_default();
+    }
+    Ok(words)
 }
 
 pub fn get_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
-    conn.query_row(&format!("{SELECT_WORD} WHERE w.id = ?1"), [id], row_to_word)
-        .optional()
+    let w = conn
+        .query_row(&format!("{SELECT_WORD} WHERE w.id = ?1"), [id], row_to_word)
+        .optional()?;
+    Ok(match w {
+        Some(mut w) => {
+            w.cards = load_cards(conn, Some(id))?.remove(&id).unwrap_or_default();
+            Some(w)
+        }
+        None => None,
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -489,42 +553,130 @@ pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>>
     Ok(w)
 }
 
-/// `since` 之后第一次复习的单词数（也就是今天学了几个新词）。
+/// `since` 之后第一次复习的卡片数（也就是今天学了几张新卡）。
 pub fn new_learned_since(conn: &Connection, since: i64) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT COUNT(*) FROM (SELECT word_id FROM review_log GROUP BY word_id HAVING MIN(reviewed_at) >= ?1)",
+        "SELECT COUNT(*) FROM (SELECT 1 FROM review_log GROUP BY word_id, card
+                               HAVING MIN(reviewed_at) >= ?1)",
         [since],
         |r| r.get(0),
     )
 }
 
-/// 待复习队列：到期时间 ≤ `until` 的词（最早到期的在前），然后是从没复习过的新词（先加的在前）。
-/// `new_limit` 是每天新词上限：减去 `since`（今天开始）以来已经学过的新词数，剩下几个就放几个新词；`None` 表示不限。
+/// 待复习队列。只看 `kinds` 里的卡片类型（设置里选的复习方式），已暂停的词不出现。
+/// - 先是到期时间 ≤ `until` 的卡（最早到期的在前）。学习 / 重学步骤里的卡总会出现；
+///   复习阶段的卡同一个词一天只出一张（最早到期的那张），今天已经复习过这个词的其他卡就留到以后
+/// - 然后是新卡：按单词添加顺序，每个词取第一种还没学过的类型；同一个词一天只出一张新卡，
+///   今天复习过或队列里已经有它的卡就不出。`new_limit` 是每天新卡上限（减去今天已学的），`None` 表示不限
 pub fn review_queue(
     conn: &Connection,
     since: i64,
     until: i64,
     new_limit: Option<i64>,
-) -> rusqlite::Result<Vec<Word>> {
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT_WORD} WHERE rs.due_at <= ?1 AND w.suspended = 0 ORDER BY rs.due_at, w.id"
-    ))?;
-    let mut out: Vec<Word> = stmt
-        .query_map([until], row_to_word)?
-        .collect::<Result<_, _>>()?;
-
-    let room = match new_limit {
-        Some(n) => (n - new_learned_since(conn, since)?).max(0),
-        None => -1, // SQLite 里 LIMIT -1 表示不限
+    kinds: &[u8],
+) -> rusqlite::Result<Vec<QueueItem>> {
+    let mut words = list_words(conn)?;
+    words.retain(|w| !w.suspended);
+    words.sort_by_key(|w| (w.created_at, w.id));
+    let reviewed_today: std::collections::HashSet<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT word_id FROM review_log WHERE reviewed_at >= ?1")?;
+        stmt.query_map([since], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
     };
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT_WORD} WHERE rs.word_id IS NULL AND w.suspended = 0
-         ORDER BY w.created_at, w.id LIMIT ?1"
-    ))?;
-    for w in stmt.query_map([room], row_to_word)? {
-        out.push(w?);
+
+    let mut due: Vec<(i64, QueueItem)> = Vec::new();
+    let mut in_queue = std::collections::HashSet::new();
+    for w in &words {
+        let cards: Vec<&Card> = w
+            .cards
+            .iter()
+            .filter(|c| kinds.contains(&c.card) && c.due_at <= until)
+            .collect();
+        let learning: Vec<&&Card> = cards
+            .iter()
+            .filter(|c| c.srs.phase != Phase::Review)
+            .collect();
+        for c in &learning {
+            due.push((
+                c.due_at,
+                QueueItem {
+                    word: w.clone(),
+                    card: c.card,
+                },
+            ));
+        }
+        if learning.is_empty() && !reviewed_today.contains(&w.id) {
+            if let Some(c) = cards.iter().min_by_key(|c| (c.due_at, c.card)) {
+                due.push((
+                    c.due_at,
+                    QueueItem {
+                        word: w.clone(),
+                        card: c.card,
+                    },
+                ));
+            }
+        }
+        if !cards.is_empty() {
+            in_queue.insert(w.id);
+        }
+    }
+    due.sort_by_key(|(at, item)| (*at, item.word.id, item.card));
+    let mut out: Vec<QueueItem> = due.into_iter().map(|(_, item)| item).collect();
+
+    // 新卡按类型顺序出：先看英文想中文，再看中文想英文……
+    let mut new_kinds: Vec<u8> = kinds
+        .iter()
+        .copied()
+        .filter(|k| CARD_KINDS.contains(k))
+        .collect();
+    new_kinds.sort();
+    new_kinds.dedup();
+    let mut room = match new_limit {
+        Some(n) => (n - new_learned_since(conn, since)?).max(0),
+        None => i64::MAX,
+    };
+    for w in &words {
+        if room == 0 {
+            break;
+        }
+        if in_queue.contains(&w.id) || reviewed_today.contains(&w.id) {
+            continue;
+        }
+        if let Some(&card) = new_kinds.iter().find(|k| w.card(**k).is_none()) {
+            out.push(QueueItem {
+                word: w.clone(),
+                card,
+            });
+            room -= 1;
+        }
     }
     Ok(out)
+}
+
+/// 单词的学习状态（只看 `kinds` 里的卡片）：都没学过 → 没学过；有卡在学习 / 重学步骤 → 学习中；
+/// 每种都学过且间隔都 ≥ 21 天 → 已掌握；其余 → 巩固中。前端 `wordStatus` 和这里一致
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordStatus {
+    New,
+    Learning,
+    Young,
+    Mastered,
+}
+
+pub fn word_status(w: &Word, kinds: &[u8]) -> WordStatus {
+    let cards: Vec<&Card> = w.cards.iter().filter(|c| kinds.contains(&c.card)).collect();
+    if cards.is_empty() {
+        WordStatus::New
+    } else if cards.iter().any(|c| c.srs.phase != Phase::Review) {
+        WordStatus::Learning
+    } else if kinds.iter().all(|k| w.card(*k).is_some())
+        && cards.iter().all(|c| c.srs.interval_days >= MASTERED_DAYS)
+    {
+        WordStatus::Mastered
+    } else {
+        WordStatus::Young
+    }
 }
 
 /// 复习统计
@@ -545,14 +697,14 @@ pub struct Stats {
     pub today_reviews: i64,
     /// 今天"重来"的次数
     pub today_again: i64,
-    /// 今天第一次学的新词数
+    /// 今天第一次学的新卡数
     pub today_new: i64,
     pub total_reviews: i64,
     /// 连续打卡天数（今天还没复习的话，从昨天往前数）
     pub streak: i64,
     /// 最近 30 天每天的复习次数，最后一个是今天
     pub history: Vec<i64>,
-    /// 未来 7 天每天到期的词数，第一个是今天（含已过期的）
+    /// 未来 7 天每天到期的卡片数，第一个是今天（含已过期的）
     pub forecast: Vec<i64>,
 }
 
@@ -560,31 +712,38 @@ pub const MASTERED_DAYS: i64 = 21;
 const DAY: i64 = 86_400;
 
 /// `utc_offset` 是本地时区相对 UTC 的秒数（东八区为 28800），用来按本地日期分天。
-pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<Stats> {
+/// `kinds` 是设置里选的复习方式：单词分类和未来到期只看这些卡。
+pub fn stats(
+    conn: &Connection,
+    now: i64,
+    utc_offset: i64,
+    kinds: &[u8],
+) -> rusqlite::Result<Stats> {
     let day = |t: i64| (t + utc_offset).div_euclid(DAY);
     let today = day(now);
     let today_start = today * DAY - utc_offset;
     let mut s = Stats::default();
+    s.forecast = vec![0; 7];
 
-    conn.query_row(
-        "SELECT COUNT(*),
-                COALESCE(SUM(w.suspended), 0),
-                COALESCE(SUM(w.suspended = 0 AND rs.word_id IS NULL), 0),
-                COALESCE(SUM(w.suspended = 0 AND rs.phase <> 2), 0),
-                COALESCE(SUM(w.suspended = 0 AND rs.phase = 2 AND rs.interval_days < ?1), 0),
-                COALESCE(SUM(w.suspended = 0 AND rs.phase = 2 AND rs.interval_days >= ?1), 0)
-         FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id",
-        [MASTERED_DAYS],
-        |r| {
-            s.total = r.get(0)?;
-            s.suspended = r.get(1)?;
-            s.new_words = r.get(2)?;
-            s.learning = r.get(3)?;
-            s.young = r.get(4)?;
-            s.mastered = r.get(5)?;
-            Ok(())
-        },
-    )?;
+    for w in list_words(conn)? {
+        s.total += 1;
+        if w.suspended {
+            s.suspended += 1;
+            continue;
+        }
+        match word_status(&w, kinds) {
+            WordStatus::New => s.new_words += 1,
+            WordStatus::Learning => s.learning += 1,
+            WordStatus::Young => s.young += 1,
+            WordStatus::Mastered => s.mastered += 1,
+        }
+        for c in w.cards.iter().filter(|c| kinds.contains(&c.card)) {
+            let i = (day(c.due_at) - today).max(0);
+            if i < 7 {
+                s.forecast[i as usize] += 1;
+            }
+        }
+    }
 
     // 按本地日期汇总复习日志
     let mut per_day = std::collections::BTreeMap::new();
@@ -615,42 +774,36 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
         s.streak += 1;
         d -= 1;
     }
-
-    s.forecast = vec![0; 7];
-    let mut stmt = conn.prepare(
-        "SELECT rs.due_at FROM review_state rs JOIN words w ON w.id = rs.word_id WHERE w.suspended = 0",
-    )?;
-    for due in stmt.query_map([], |r| r.get::<_, i64>(0))? {
-        let i = (day(due?) - today).max(0);
-        if i < 7 {
-            s.forecast[i as usize] += 1;
-        }
-    }
     Ok(s)
 }
 
-/// 撤销这个词最近一次评分：删掉它最后一条复习日志，把调度状态恢复成评分前的样子
-/// （`prev` 为 None 表示评分前还是新词）。返回恢复后的单词。
+/// 撤销这张卡最近一次评分：删掉它最后一条复习日志，把调度状态恢复成评分前的样子
+/// （`prev` 为 None 表示评分前还是新卡）。返回恢复后的单词。
 pub fn undo_review(
     conn: &Connection,
     word_id: i64,
+    card: u8,
     prev: Option<(&SrsState, i64)>,
 ) -> Result<Word, WordError> {
     conn.execute_batch("BEGIN")?;
     let res = (|| -> Result<(), WordError> {
         let removed = conn.execute(
-            "DELETE FROM review_log WHERE id = (SELECT MAX(id) FROM review_log WHERE word_id = ?1)",
-            [word_id],
+            "DELETE FROM review_log WHERE id =
+                (SELECT MAX(id) FROM review_log WHERE word_id = ?1 AND card = ?2)",
+            params![word_id, card],
         )?;
         if removed == 0 {
             return Err(WordError::NotFound);
         }
         match prev {
             Some((state, due_at)) => {
-                write_state(conn, word_id, state, due_at)?;
+                write_state(conn, word_id, card, state, due_at)?;
             }
             None => {
-                conn.execute("DELETE FROM review_state WHERE word_id = ?1", [word_id])?;
+                conn.execute(
+                    "DELETE FROM review_state WHERE word_id = ?1 AND card = ?2",
+                    params![word_id, card],
+                )?;
             }
         }
         Ok(())
@@ -665,18 +818,19 @@ pub fn undo_review(
     get_word(conn, word_id)?.ok_or(WordError::NotFound)
 }
 
-/// 写入（插入或覆盖）一个词的调度状态
+/// 写入（插入或覆盖）一张卡的调度状态
 fn write_state(
     conn: &Connection,
     word_id: i64,
+    card: u8,
     state: &SrsState,
     due_at: i64,
 ) -> rusqlite::Result<usize> {
     conn.execute(
         "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
-            interval_days, last_review, phase, step)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT(word_id) DO UPDATE SET
+            interval_days, last_review, phase, step, card)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(word_id, card) DO UPDATE SET
             due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
             stability = excluded.stability, difficulty = excluded.difficulty,
             interval_days = excluded.interval_days, last_review = excluded.last_review,
@@ -691,15 +845,17 @@ fn write_state(
             state.interval_days,
             state.last_review,
             state.phase as i64,
-            state.step
+            state.step,
+            card
         ],
     )
 }
 
-/// 保存一次复习：更新调度状态并记一条日志。
+/// 保存一次复习：更新这张卡的调度状态并记一条日志。
 pub fn save_review(
     conn: &Connection,
     word_id: i64,
+    card: u8,
     state: &SrsState,
     due_at: i64,
     rating: u8,
@@ -707,10 +863,10 @@ pub fn save_review(
 ) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN")?;
     let res = (|| {
-        write_state(conn, word_id, state, due_at)?;
+        write_state(conn, word_id, card, state, due_at)?;
         conn.execute(
-            "INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (?1, ?2, ?3)",
-            params![word_id, rating, now],
+            "INSERT INTO review_log (word_id, card, rating, reviewed_at) VALUES (?1, ?2, ?3, ?4)",
+            params![word_id, card, rating, now],
         )
     })();
     match res {
@@ -730,7 +886,7 @@ pub struct ImportResult {
     pub added: usize,
     /// 因为已存在而跳过的单词数
     pub skipped: usize,
-    /// 新加入的单词里带复习进度的数量
+    /// 新加入的单词里带复习进度的数量（有任何一张卡的进度就算）
     pub with_progress: usize,
     /// 新加入的单词 id
     pub added_ids: Vec<i64>,
@@ -788,25 +944,12 @@ pub fn import_entries(
             save_fields(conn, id, &fields, &base)?;
             result.added += 1;
             result.added_ids.push(id);
-            if let Some(r) = &e.review {
-                let st = r.to_state();
-                conn.execute(
-                    "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
-                        interval_days, last_review, phase, step)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        id,
-                        r.due_at,
-                        st.reps,
-                        st.lapses,
-                        st.stability,
-                        st.difficulty,
-                        st.interval_days,
-                        st.last_review,
-                        st.phase as i64,
-                        st.step
-                    ],
-                )?;
+            let mut has_progress = false;
+            for r in e.cards.iter().filter(|r| CARD_KINDS.contains(&r.card)) {
+                write_state(conn, id, r.card, &r.to_state(), r.due_at)?;
+                has_progress = true;
+            }
+            if has_progress {
                 result.with_progress += 1;
             }
         }
@@ -896,11 +1039,11 @@ mod tests {
         assert_eq!(a.word, "apple");
         assert_eq!(a.pos, "n.");
         assert_eq!(a.audio_file, None);
-        assert_eq!(a.due_at, None);
+        assert!(a.cards.is_empty());
         add_word(&c, "run", "", "").unwrap();
         assert_eq!(list_words(&c).unwrap().len(), 2);
 
-        save_review(&c, a.id, &state(2), 100, 3, 50).unwrap();
+        save_review(&c, a.id, 0, &state(2), 100, 3, 50).unwrap();
         let deleted = delete_word(&c, a.id).unwrap().unwrap();
         assert_eq!(deleted.word, "apple");
         assert_eq!(list_words(&c).unwrap().len(), 1);
@@ -1019,7 +1162,7 @@ mod tests {
         let c = mem();
         let w = add_word(&c, "cat", "", "").unwrap();
         add_word(&c, "banana", "", "").unwrap();
-        save_review(&c, w.id, &state(5), 999, 3, 0).unwrap();
+        save_review(&c, w.id, 0, &state(5), 999, 3, 0).unwrap();
 
         // 没动词性 / 释义：不算改过；例句、备注照存
         let (before, after) = update_word(&c, w.id, &fields(" Cat ", "n. 猫", " A cat. ")).unwrap();
@@ -1034,7 +1177,7 @@ mod tests {
         );
         assert_eq!(after.example_zh, "例句翻译");
         assert!(!after.customized);
-        assert_eq!((after.due_at, after.srs), (Some(999), Some(state(5))));
+        assert_eq!(card0(&after), (Some(999), Some(state(5))));
 
         // 改了释义：算用户的，词库不受影响
         let (_, after) = update_word(&c, w.id, &fields("cat", "我的释义", "")).unwrap();
@@ -1091,11 +1234,11 @@ mod tests {
     fn reset_progress_makes_word_new_again() {
         let c = mem();
         let w = add_word(&c, "cat", "", "备注").unwrap();
-        save_review(&c, w.id, &state(5), 999, 3, 100).unwrap();
+        save_review(&c, w.id, 0, &state(5), 999, 3, 100).unwrap();
         set_flags(&c, w.id, None, Some(true)).unwrap();
 
         let after = reset_progress(&c, w.id).unwrap();
-        assert_eq!((after.due_at, after.srs), (None, None));
+        assert!(after.cards.is_empty());
         assert_eq!((after.note.as_str(), after.flagged), ("备注", true));
         let logs: i64 = c
             .query_row(
@@ -1106,8 +1249,8 @@ mod tests {
             .unwrap();
         assert_eq!(logs, 1, "复习记录保留");
         // 变回新词，会出现在复习队列的新词里
-        let q = review_queue(&c, 0, 0, None).unwrap();
-        assert_eq!(q.iter().map(|x| x.id).collect::<Vec<_>>(), vec![w.id]);
+        let q = review_queue(&c, 200, 0, None, &[0]).unwrap();
+        assert_eq!(q.iter().map(|x| x.word.id).collect::<Vec<_>>(), vec![w.id]);
 
         assert_eq!(reset_progress(&c, 9999), Err(WordError::NotFound));
     }
@@ -1155,11 +1298,10 @@ mod tests {
     fn save_review_upserts_and_logs() {
         let c = mem();
         let w = add_word(&c, "hello", "", "").unwrap();
-        save_review(&c, w.id, &state(2), 1000, 3, 10).unwrap();
-        save_review(&c, w.id, &state(5), 2000, 3, 20).unwrap();
+        save_review(&c, w.id, 0, &state(2), 1000, 3, 10).unwrap();
+        save_review(&c, w.id, 0, &state(5), 2000, 3, 20).unwrap();
         let got = get_word(&c, w.id).unwrap().unwrap();
-        assert_eq!(got.due_at, Some(2000));
-        assert_eq!(got.srs, Some(state(5)));
+        assert_eq!(card0(&got), (Some(2000), Some(state(5))));
         let logs: i64 = c
             .query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0))
             .unwrap();
@@ -1173,21 +1315,29 @@ mod tests {
         let later = add_word(&c, "later", "", "").unwrap();
         let due_b = add_word(&c, "dueB", "", "").unwrap();
         let due_a = add_word(&c, "dueA", "", "").unwrap();
-        save_review(&c, later.id, &state(9), 900, 3, 0).unwrap();
-        save_review(&c, due_b.id, &state(1), 200, 3, 0).unwrap();
-        save_review(&c, due_a.id, &state(1), 100, 3, 0).unwrap();
+        save_review(&c, later.id, 0, &state(9), 900, 3, 0).unwrap();
+        save_review(&c, due_b.id, 0, &state(1), 200, 3, 0).unwrap();
+        save_review(&c, due_a.id, 0, &state(1), 100, 3, 0).unwrap();
 
-        let q: Vec<String> = review_queue(&c, 0, 500, None)
+        let q: Vec<String> = review_queue(&c, 200, 500, None, &[0])
             .unwrap()
             .into_iter()
-            .map(|w| w.word)
+            .map(|i| i.word.word)
             .collect();
         assert_eq!(q, vec!["dueA", "dueB", "new1"]);
-        assert_eq!(review_queue(&c, 0, 1000, None).unwrap().len(), 4);
+        assert_eq!(review_queue(&c, 200, 1000, None, &[0]).unwrap().len(), 4);
     }
 
-    fn names(ws: Vec<Word>) -> Vec<String> {
-        ws.into_iter().map(|w| w.word).collect()
+    fn names(items: Vec<QueueItem>) -> Vec<String> {
+        items.into_iter().map(|i| i.word.word).collect()
+    }
+
+    /// 看英文想中文那张卡的 (到期时间, 状态)
+    fn card0(w: &Word) -> (Option<i64>, Option<SrsState>) {
+        match w.card(0) {
+            Some(c) => (Some(c.due_at), Some(c.srs)),
+            None => (None, None),
+        }
     }
 
     #[test]
@@ -1199,26 +1349,130 @@ mod tests {
                 .unwrap()
         };
         // 新词评一次分，再撤销：回到新词，日志清空
-        save_review(&c, w.id, &state(0), 1600, 3, 1000).unwrap();
-        let back = undo_review(&c, w.id, None).unwrap();
-        assert_eq!((back.srs, back.due_at, logs(&c)), (None, None, 0));
+        save_review(&c, w.id, 0, &state(0), 1600, 3, 1000).unwrap();
+        let back = undo_review(&c, w.id, 0, None).unwrap();
+        assert_eq!((card0(&back), logs(&c)), ((None, None), 0));
 
         // 连评两次，撤销第二次：回到第一次之后的状态，只剩一条日志
-        save_review(&c, w.id, &state(2), 5000, 3, 1000).unwrap();
-        save_review(&c, w.id, &state(6), 9000, 4, 2000).unwrap();
-        let back = undo_review(&c, w.id, Some((&state(2), 5000))).unwrap();
-        assert_eq!(
-            (back.srs, back.due_at, logs(&c)),
-            (Some(state(2)), Some(5000), 1)
-        );
+        save_review(&c, w.id, 0, &state(2), 5000, 3, 1000).unwrap();
+        save_review(&c, w.id, 0, &state(6), 9000, 4, 2000).unwrap();
+        let back = undo_review(&c, w.id, 0, Some((&state(2), 5000))).unwrap();
+        assert_eq!((card0(&back), logs(&c)), ((Some(5000), Some(state(2))), 1));
         let left: i64 = c
             .query_row("SELECT reviewed_at FROM review_log", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 1000);
 
         // 没有可撤销的记录时报错，状态不变
-        undo_review(&c, w.id, None).unwrap();
-        assert!(undo_review(&c, w.id, None).is_err());
+        undo_review(&c, w.id, 0, None).unwrap();
+        assert!(undo_review(&c, w.id, 0, None).is_err());
+    }
+
+    fn items(q: Vec<QueueItem>) -> Vec<(String, u8)> {
+        q.into_iter().map(|i| (i.word.word, i.card)).collect()
+    }
+
+    fn item(w: &str, card: u8) -> (String, u8) {
+        (w.to_string(), card)
+    }
+
+    #[test]
+    fn queue_gives_each_word_one_card_per_day() {
+        let c = mem();
+        let a = add_word(&c, "a", "", "").unwrap();
+        add_word(&c, "b", "", "").unwrap();
+        let both = [0, 1];
+        // 都没学过：每个词先出第一种卡
+        assert_eq!(
+            items(review_queue(&c, 200, 500, None, &both).unwrap()),
+            vec![item("a", 0), item("b", 0)]
+        );
+        // 只选了「看中文想英文」：新卡就是这种
+        assert_eq!(
+            items(review_queue(&c, 200, 500, None, &[1]).unwrap()),
+            vec![item("a", 1), item("b", 1)]
+        );
+
+        // 今天学了 a 的第 0 张（还在学习步骤）：a 只出这张，不出第 1 张新卡
+        save_review(&c, a.id, 0, &state(0), 1600, 3, 1000).unwrap();
+        assert_eq!(
+            items(review_queue(&c, 1000, 5000, None, &both).unwrap()),
+            vec![item("a", 0), item("b", 0)]
+        );
+        // 第二天：第 0 张已毕业、还没到期，a 出第 1 张新卡
+        save_review(&c, a.id, 0, &state(5), 9 * DAY, 3, 1100).unwrap();
+        assert_eq!(
+            items(review_queue(&c, DAY, 2 * DAY, None, &both).unwrap()),
+            vec![item("a", 1), item("b", 0)]
+        );
+        // 两张都在复习阶段、都到期：只出最早到期的一张
+        save_review(&c, a.id, 1, &state(3), 8 * DAY, 3, DAY + 10).unwrap();
+        assert_eq!(
+            items(review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both).unwrap()),
+            vec![item("a", 1)]
+        );
+        // 今天已经复习过 a 的某张卡：其他到期的复习卡留到以后
+        save_review(&c, a.id, 1, &state(4), 14 * DAY, 3, 10 * DAY + 5).unwrap();
+        assert!(
+            review_queue(&c, 10 * DAY, 11 * DAY, Some(0), &both)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn new_limit_counts_cards() {
+        let c = mem();
+        let a = add_word(&c, "a", "", "").unwrap();
+        add_word(&c, "b", "", "").unwrap();
+        add_word(&c, "c", "", "").unwrap();
+        // 昨天学了 a 的第 0 张，今天又学了 a 的第 1 张：今天的新卡算 1 张
+        save_review(&c, a.id, 0, &state(5), 9 * DAY, 3, DAY - 10).unwrap();
+        save_review(&c, a.id, 1, &state(0), DAY + 700, 3, DAY + 100).unwrap();
+        assert_eq!(new_learned_since(&c, DAY).unwrap(), 1);
+        assert_eq!(
+            items(review_queue(&c, DAY, 2 * DAY, Some(2), &[0, 1]).unwrap()),
+            vec![item("a", 1), item("b", 0)]
+        );
+    }
+
+    #[test]
+    fn word_status_looks_at_chosen_kinds() {
+        let c = mem();
+        let a = add_word(&c, "a", "", "").unwrap();
+        save_review(&c, a.id, 0, &state(30), 99 * DAY, 3, 0).unwrap();
+        let w = get_word(&c, a.id).unwrap().unwrap();
+        assert_eq!(word_status(&w, &[0]), WordStatus::Mastered);
+        // 多选了一种还没学的：不算已掌握
+        assert_eq!(word_status(&w, &[0, 2]), WordStatus::Young);
+        assert_eq!(word_status(&w, &[2]), WordStatus::New);
+        save_review(&c, a.id, 2, &state(0), 99 * DAY, 1, 10).unwrap();
+        let w = get_word(&c, a.id).unwrap().unwrap();
+        assert_eq!(word_status(&w, &[0, 2]), WordStatus::Learning);
+        // 统计也只看选了的卡
+        let s = stats(&c, 0, 0, &[0, 2]).unwrap();
+        assert_eq!((s.learning, s.forecast.iter().sum::<i64>()), (1, 0));
+        let s = stats(&c, 98 * DAY, 0, &[0]).unwrap();
+        assert_eq!((s.mastered, s.forecast[1]), (1, 1));
+    }
+
+    #[test]
+    fn undo_only_touches_one_card() {
+        let c = mem();
+        let w = add_word(&c, "hello", "", "").unwrap();
+        save_review(&c, w.id, 0, &state(2), 5000, 3, 1000).unwrap();
+        save_review(&c, w.id, 1, &state(0), 1600, 1, 1100).unwrap();
+        let back = undo_review(&c, w.id, 0, None).unwrap();
+        assert_eq!(card0(&back), (None, None));
+        assert_eq!(
+            back.card(1).map(|c| c.due_at),
+            Some(1600),
+            "另一张卡不受影响"
+        );
+        let left: i64 = c
+            .query_row("SELECT card FROM review_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
     }
 
     #[test]
@@ -1226,9 +1480,9 @@ mod tests {
         let c = mem();
         let a = add_word(&c, "a", "", "").unwrap();
         let b = add_word(&c, "b", "", "").unwrap();
-        save_review(&c, b.id, &state(1), 500, 3, 100).unwrap();
+        save_review(&c, b.id, 0, &state(1), 500, 3, 100).unwrap();
         assert_eq!(
-            names(review_queue(&c, 0, 1000, None).unwrap()),
+            names(review_queue(&c, 200, 1000, None, &[0]).unwrap()),
             vec!["b", "a"]
         );
 
@@ -1236,8 +1490,8 @@ mod tests {
         let a2 = set_flags(&c, a.id, Some(true), None).unwrap();
         assert!(a2.suspended && !a2.flagged);
         set_flags(&c, b.id, Some(true), Some(true)).unwrap();
-        assert!(review_queue(&c, 0, 1000, None).unwrap().is_empty());
-        let s = stats(&c, 1000, 0).unwrap();
+        assert!(review_queue(&c, 200, 1000, None, &[0]).unwrap().is_empty());
+        let s = stats(&c, 1000, 0, &[0]).unwrap();
         assert_eq!((s.total, s.suspended, s.new_words, s.young), (2, 2, 0, 0));
         assert_eq!(s.forecast.iter().sum::<i64>(), 0);
 
@@ -1245,8 +1499,11 @@ mod tests {
         let b2 = set_flags(&c, b.id, None, Some(false)).unwrap();
         assert!(b2.suspended && !b2.flagged);
         let b3 = set_flags(&c, b.id, Some(false), None).unwrap();
-        assert_eq!(b3.srs, Some(state(1)));
-        assert_eq!(names(review_queue(&c, 0, 1000, None).unwrap()), vec!["b"]);
+        assert_eq!(card0(&b3).1, Some(state(1)));
+        assert_eq!(
+            names(review_queue(&c, 200, 1000, None, &[0]).unwrap()),
+            vec!["b"]
+        );
         assert!(set_flags(&c, 999, Some(true), None).is_err());
     }
 
@@ -1258,28 +1515,28 @@ mod tests {
         }
         // 上限 2：只放前两个新词
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
             vec!["a", "b"]
         );
         // 今天学了 a（a 变成 10 分钟后到期的复习词），新词名额还剩 1
-        save_review(&c, 1, &state(0), 1600, 1, 1000).unwrap();
+        save_review(&c, 1, 0, &state(0), 1600, 1, 1000).unwrap();
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
             vec!["a", "b"]
         );
         // 昨天学的不占今天的名额
-        save_review(&c, 2, &state(1), 9999, 3, 500).unwrap();
+        save_review(&c, 2, 0, &state(1), 9999, 3, 500).unwrap();
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(2), &[0]).unwrap()),
             vec!["a", "c"]
         );
         // 上限 0：不出新词；不限：全部新词
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, Some(0)).unwrap()),
+            names(review_queue(&c, 1000, 5000, Some(0), &[0]).unwrap()),
             vec!["a"]
         );
         assert_eq!(
-            names(review_queue(&c, 1000, 5000, None).unwrap()),
+            names(review_queue(&c, 1000, 5000, None, &[0]).unwrap()),
             vec!["a", "c", "d"]
         );
     }
@@ -1295,12 +1552,21 @@ mod tests {
         let today0 = 100 * DAY - off; // 本地今天零点
         let now = today0 + 12 * 3600;
         // 前天、昨天、今天各复习过；a 已掌握，b 学习中且明天到期，c 今天第一次学
-        save_review(&c, 1, &state(30), now + 30 * DAY, 3, today0 - 2 * DAY + 60).unwrap();
-        save_review(&c, 2, &state(1), today0 - 1, 3, today0 - DAY + 60).unwrap();
-        save_review(&c, 2, &state(2), today0 + DAY + 5, 3, today0 + 60).unwrap();
-        save_review(&c, 3, &state(0), now + 600, 1, now - 60).unwrap();
+        save_review(
+            &c,
+            1,
+            0,
+            &state(30),
+            now + 30 * DAY,
+            3,
+            today0 - 2 * DAY + 60,
+        )
+        .unwrap();
+        save_review(&c, 2, 0, &state(1), today0 - 1, 3, today0 - DAY + 60).unwrap();
+        save_review(&c, 2, 0, &state(2), today0 + DAY + 5, 3, today0 + 60).unwrap();
+        save_review(&c, 3, 0, &state(0), now + 600, 1, now - 60).unwrap();
 
-        let s = stats(&c, now, off).unwrap();
+        let s = stats(&c, now, off, &[0]).unwrap();
         // c 选了重来，还在学习步骤里；b 已进入复习
         assert_eq!(
             (s.total, s.new_words, s.learning, s.young, s.mastered),
@@ -1320,9 +1586,9 @@ mod tests {
         let now = 50 * DAY + 3600;
         // 昨天、前天复习过，今天还没有；四天前也有但中间断了
         for d in [1, 2, 4] {
-            save_review(&c, 1, &state(1), now + DAY, 3, now - d * DAY).unwrap();
+            save_review(&c, 1, 0, &state(1), now + DAY, 3, now - d * DAY).unwrap();
         }
-        assert_eq!(stats(&c, now, 0).unwrap().streak, 2);
+        assert_eq!(stats(&c, now, 0, &[0]).unwrap().streak, 2);
     }
 
     #[test]
@@ -1381,7 +1647,7 @@ mod tests {
                 word: "cat".into(),
                 meaning: "猫".into(),
                 created_at: Some(42),
-                review: Some(ReviewBackup {
+                cards: vec![ReviewBackup {
                     due_at: 777,
                     reps: 3,
                     phase: 2,
@@ -1390,7 +1656,7 @@ mod tests {
                     interval_days: 8,
                     last_review: 100,
                     ..Default::default()
-                }),
+                }],
                 ..Default::default()
             },
             Entry {
@@ -1407,8 +1673,8 @@ mod tests {
             (cat.word.as_str(), cat.meaning.as_str(), cat.created_at),
             ("cat", "猫", 42)
         );
-        assert_eq!(cat.due_at, Some(777));
-        let st = cat.srs.unwrap();
+        assert_eq!(card0(&cat).0, Some(777));
+        let st = card0(&cat).1.unwrap();
         assert_eq!(
             (
                 st.interval_days,
@@ -1420,7 +1686,7 @@ mod tests {
         );
         assert_eq!(st.phase, Phase::Review);
         let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
-        assert_eq!((dog.created_at, dog.srs), (1000, None));
+        assert_eq!((dog.created_at, dog.cards.is_empty()), (1000, true));
         let apple = list_words(&c)
             .unwrap()
             .into_iter()

@@ -35,7 +35,7 @@ export default function StatsPage() {
     <div className="stats">
       <section className="stat-tiles">
         <Tile label={t("今天复习", "Reviews today")} value={s.todayReviews} unit={t("次", "")} />
-        <Tile label={t("今天新学", "New today")} value={s.todayNew} unit={t(`/ ${getNewLimit()} 个`, `/ ${getNewLimit()}`)} />
+        <Tile label={t("今天新学", "New today")} value={s.todayNew} unit={t(`/ ${getNewLimit()} 张`, `/ ${getNewLimit()}`)} />
         <Tile
           label={t("今天记住率", "Recall today")}
           value={accuracy === null ? "—" : accuracy}
@@ -82,8 +82,8 @@ export default function StatsPage() {
         </div>
         <p className="muted small">
           {t(
-            "学习中：刚学或刚忘，当天还要再练几遍；巩固中：已按天安排复习；已掌握：复习间隔达到 21 天。",
-            "Learning: just learned or forgotten, practiced again today. Young: scheduled in days. Mastered: interval of 21 days or more.",
+            "只看设置里选了的复习方式。学习中：有卡刚学或刚忘，当天还要再练几遍；巩固中：已按天安排复习；已掌握：每种方式都学过，复习间隔都达到 21 天。",
+            "Counts only the review methods chosen in Settings. Learning: a card was just learned or forgotten and is practiced again today. Young: scheduled in days. Mastered: every method learned, all intervals 21 days or more.",
           )}
         </p>
       </section>
@@ -108,7 +108,7 @@ export default function StatsPage() {
       </section>
 
       <section className="stat-box forecast-box">
-        <h3>{t("未来 7 天要复习", "Due in the next 7 days")}</h3>
+        <h3>{t("未来 7 天要复习的卡片", "Cards due in the next 7 days")}</h3>
         <div className="bars short">
           {s.forecast.map((n, i) => (
             <div key={i} className="bar-col">

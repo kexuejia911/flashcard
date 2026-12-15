@@ -4,6 +4,8 @@
 //! - CSV：表格，UTF-8 带 BOM，Excel 能直接打开；表头用中文
 //! - 导入 CSV / TXT：有表头就按表头认列；没表头时第 1 列是单词、第 2 列是中文释义
 
+#[cfg(test)]
+use crate::db::Card;
 use crate::db::Word;
 use crate::srs::{Phase, SrsState};
 use serde::{Deserialize, Serialize};
@@ -24,16 +26,19 @@ pub struct Entry {
     pub example_zh: String,
     pub note: String,
     pub created_at: Option<i64>,
-    /// 复习进度；None 表示新词
-    pub review: Option<ReviewBackup>,
+    /// 各张卡的复习进度；空表示新词
+    pub cards: Vec<ReviewBackup>,
     pub suspended: bool,
     pub flagged: bool,
 }
 
-/// 复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）
+/// 一张卡的复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）。
+/// `card` 是卡片类型（见 `db::CARD_KINDS`），没写就是 0（看英文想中文）
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewBackup {
+    #[serde(default)]
+    pub card: u8,
     pub due_at: i64,
     pub phase: i64,
     pub step: i64,
@@ -81,20 +86,22 @@ impl From<&Word> for Entry {
             example_zh: w.example_zh.clone(),
             note: w.note.clone(),
             created_at: Some(w.created_at),
-            review: match (w.due_at, &w.srs) {
-                (Some(due_at), Some(s)) => Some(ReviewBackup {
-                    due_at,
-                    phase: s.phase as i64,
-                    step: s.step,
-                    reps: s.reps,
-                    lapses: s.lapses,
-                    stability: s.stability,
-                    difficulty: s.difficulty,
-                    interval_days: s.interval_days,
-                    last_review: s.last_review,
-                }),
-                _ => None,
-            },
+            cards: w
+                .cards
+                .iter()
+                .map(|c| ReviewBackup {
+                    card: c.card,
+                    due_at: c.due_at,
+                    phase: c.srs.phase as i64,
+                    step: c.srs.step,
+                    reps: c.srs.reps,
+                    lapses: c.srs.lapses,
+                    stability: c.srs.stability,
+                    difficulty: c.srs.difficulty,
+                    interval_days: c.srs.interval_days,
+                    last_review: c.srs.last_review,
+                })
+                .collect(),
             suspended: w.suspended,
             flagged: w.flagged,
         }
@@ -274,6 +281,19 @@ fn clean(entries: Vec<Entry>) -> Vec<Entry> {
 mod tests {
     use super::*;
 
+    fn srs() -> SrsState {
+        SrsState {
+            phase: Phase::Review,
+            step: 0,
+            reps: 2,
+            lapses: 1,
+            stability: 5.5,
+            difficulty: 6.0,
+            interval_days: 5,
+            last_review: 4000,
+        }
+    }
+
     fn word(w: &str, reviewed: bool) -> Word {
         Word {
             id: 1,
@@ -288,17 +308,19 @@ mod tests {
             phonetic: "ˈæpl".into(),
             customized: false,
             created_at: 100,
-            due_at: reviewed.then_some(5000),
-            srs: reviewed.then_some(SrsState {
-                phase: Phase::Review,
-                step: 0,
-                reps: 2,
-                lapses: 1,
-                stability: 5.5,
-                difficulty: 6.0,
-                interval_days: 5,
-                last_review: 4000,
-            }),
+            // 学过的：看英文想中文、听发音拼写两张卡有进度
+            cards: if reviewed {
+                [0, 3]
+                    .into_iter()
+                    .map(|card| Card {
+                        card,
+                        due_at: 5000 + card as i64,
+                        srs: srs(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             suspended: reviewed,
             flagged: !reviewed,
         }
@@ -310,13 +332,15 @@ mod tests {
         let entries = parse_json(&json).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0], Entry::from(&word("apple", true)));
-        let r = entries[0].review.as_ref().unwrap();
+        let cards = &entries[0].cards;
         assert_eq!(
-            (r.due_at, r.reps, r.lapses, r.interval_days),
-            (5000, 2, 1, 5)
+            cards.iter().map(|r| (r.card, r.due_at)).collect::<Vec<_>>(),
+            vec![(0, 5000), (3, 5003)]
         );
-        assert_eq!(r.to_state(), word("apple", true).srs.unwrap());
-        assert_eq!(entries[1].review, None);
+        let r = &cards[0];
+        assert_eq!((r.reps, r.lapses, r.interval_days), (2, 1, 5));
+        assert_eq!(r.to_state(), srs());
+        assert!(entries[1].cards.is_empty());
         assert!(entries[0].suspended && !entries[0].flagged);
         assert!(!entries[1].suspended && entries[1].flagged);
     }

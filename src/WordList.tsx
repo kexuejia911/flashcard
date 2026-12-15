@@ -7,8 +7,10 @@ import {
   formatDue,
   isDueToday,
   isLeech,
+  lapses,
   listWords,
   matchesQuery,
+  nextDue,
   playWord,
   resetProgress,
   resetWordContent,
@@ -72,7 +74,7 @@ const FILTERS: {
 ];
 
 /** 到期时间排序：没学过的排在最后 */
-const dueKey = (w: Word) => w.dueAt ?? Number.MAX_SAFE_INTEGER;
+const dueKey = (w: Word) => nextDue(w) ?? Number.MAX_SAFE_INTEGER;
 
 const SORTS: Record<Sort, { label: () => string; compare: (a: Word, b: Word) => number }> = {
   "added-desc": {
@@ -377,8 +379,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                       <span
                         className="tag leech"
                         title={t(
-                          `已经忘了 ${w.srs?.lapses} 次，试试加个备注或换个例句`,
-                          `Forgotten ${w.srs?.lapses} times; try adding a note or a new example`,
+                          `已经忘了 ${lapses(w)} 次，试试加个备注或换个例句`,
+                          `Forgotten ${lapses(w)} times; try adding a note or a new example`,
                         )}
                       >
                         {t("顽固词", "Leech")}
@@ -546,7 +548,7 @@ function EditRow({
               {t("恢复词库释义", "Restore dictionary entry")}
             </button>
           )}
-          {w.srs !== null && (
+          {w.cards.length > 0 && (
             <button
               type="button"
               className={confirmProgress ? "danger confirm" : "ghost"}

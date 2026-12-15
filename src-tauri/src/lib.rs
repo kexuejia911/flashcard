@@ -4,7 +4,7 @@ mod ecdict;
 mod srs;
 mod transfer;
 
-use db::Word;
+use db::{QueueItem, Word};
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -97,43 +97,54 @@ fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 复习队列。`cards` 是设置里选的复习方式（卡片类型）。
 #[tauri::command]
 fn review_queue(
     state: State<'_, AppState>,
     since: i64,
     until: i64,
     new_limit: Option<i64>,
-) -> Result<Vec<Word>, String> {
-    db::review_queue(&*state.conn()?, since, until, new_limit).map_err(|e| e.to_string())
+    cards: Vec<u8>,
+) -> Result<Vec<QueueItem>, String> {
+    db::review_queue(&*state.conn()?, since, until, new_limit, &cards).map_err(|e| e.to_string())
 }
 
-/// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天。
+/// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天；`cards` 同上。
 #[tauri::command]
-fn review_stats(state: State<'_, AppState>, utc_offset: i64) -> Result<db::Stats, String> {
-    db::stats(&*state.conn()?, db::now_secs(), utc_offset).map_err(|e| e.to_string())
+fn review_stats(
+    state: State<'_, AppState>,
+    utc_offset: i64,
+    cards: Vec<u8>,
+) -> Result<db::Stats, String> {
+    db::stats(&*state.conn()?, db::now_secs(), utc_offset, &cards).map_err(|e| e.to_string())
 }
 
-/// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
+/// 给单词的某张卡打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
 #[tauri::command]
-fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Word, String> {
+fn review_word(state: State<'_, AppState>, id: i64, card: u8, rating: u8) -> Result<Word, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
+    if !db::CARD_KINDS.contains(&card) {
+        return Err(format!("无效的卡片类型：{card}"));
+    }
     let conn = state.conn()?;
     let w = db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "单词不存在".to_string())?;
     let now = db::now_secs();
-    let (next, due_in) = srs::schedule(w.srs.as_ref(), r, now);
-    db::save_review(&conn, id, &next, now + due_in, rating, now).map_err(|e| e.to_string())?;
+    let (next, due_in) = srs::schedule(w.card(card).map(|c| &c.srs), r, now);
+    db::save_review(&conn, id, card, &next, now + due_in, rating, now)
+        .map_err(|e| e.to_string())?;
     db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "单词不存在".to_string())
 }
 
-/// 撤销这个词最近一次评分。`prev` / `prev_due_at` 是评分前的状态（前端保存的），都为空表示评分前是新词。
+/// 撤销这张卡最近一次评分。`prev` / `prev_due_at` 是评分前的状态（前端保存的），都为空表示评分前是新卡。
 #[tauri::command]
 fn undo_review(
     state: State<'_, AppState>,
     id: i64,
+    card: u8,
     prev: Option<srs::SrsState>,
     prev_due_at: Option<i64>,
 ) -> Result<Word, String> {
@@ -141,7 +152,7 @@ fn undo_review(
         (Some(s), Some(due)) => Some((s, due)),
         _ => None,
     };
-    db::undo_review(&*state.conn()?, id, prev).map_err(|e| match e {
+    db::undo_review(&*state.conn()?, id, card, prev).map_err(|e| match e {
         db::WordError::NotFound => "没有可以撤销的评分".to_string(),
         e => e.to_string(),
     })
