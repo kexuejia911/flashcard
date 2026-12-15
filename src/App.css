@@ -608,3 +608,68 @@ textarea:focus {
   font-size: 15px;
   color: #4b5563;
 }
+
+/* ---------- 导入导出 ---------- */
+
+.list-bar .spacer {
+  flex: 1;
+}
+
+.list-bar .ghost.active {
+  background: #eef1fe;
+}
+
+.transfer-panel {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.transfer-panel section {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 12px 16px 16px;
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.transfer-panel h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  color: #1f2328;
+}
+
+.transfer-panel p {
+  margin: 0 0 8px;
+}
+
+.transfer-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.batch {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.progress {
+  flex: 1;
+  height: 6px;
+  background: #e5e7eb;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.progress > div {
+  height: 100%;
+  background: #4f6bed;
+  transition: width 0.2s;
+}

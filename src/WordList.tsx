@@ -1,5 +1,7 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import Transfer from "./Transfer";
 import {
+  ImportResult,
   Word,
   WordFields,
   addWord,
@@ -39,6 +41,9 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [completingId, setCompletingId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  const [showTransfer, setShowTransfer] = useState(false);
+  const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  const batchCancel = useRef(false);
   const wordInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
@@ -54,6 +59,14 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // 离开页面时停止批量补全
+  useEffect(
+    () => () => {
+      batchCancel.current = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     listWords()
@@ -125,6 +138,42 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     }
   }
 
+  /** 逐个联网补全（导入后用）；连续失败 3 次就当作没联网，停下 */
+  async function runBatch(ids: number[]) {
+    batchCancel.current = false;
+    setBatch({ done: 0, total: ids.length });
+    let failedInRow = 0;
+    for (let i = 0; i < ids.length; i++) {
+      if (batchCancel.current) break;
+      try {
+        replace(await completeWord(ids[i]));
+        failedInRow = 0;
+      } catch {
+        failedInRow += 1;
+        if (failedInRow >= 3) {
+          setMessage({
+            text: "连续几次联网失败，已暂停补全。联网后可以在列表里点「联网补全」",
+            error: true,
+          });
+          break;
+        }
+      }
+      setBatch({ done: i + 1, total: ids.length });
+    }
+    setBatch(null);
+  }
+
+  async function onImported(r: ImportResult) {
+    const ws = await listWords();
+    setWords(ws);
+    onChanged();
+    const todo = r.addedIds.filter((id) => {
+      const w = ws.find((x) => x.id === id);
+      return w && isIncomplete(w);
+    });
+    if (todo.length) runBatch(todo);
+  }
+
   const shown = words.filter((w) => matchesQuery(w, query));
 
   return (
@@ -163,6 +212,13 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
         <span className="count">
           {query.trim() ? `找到 ${shown.length} / ${words.length} 个单词` : `共 ${words.length} 个单词`}
         </span>
+        <button
+          className={showTransfer ? "ghost active" : "ghost"}
+          onClick={() => setShowTransfer((v) => !v)}
+        >
+          导入 / 导出
+        </button>
+        <span className="spacer" />
         <div className="search">
           <input
             ref={searchInput}
@@ -180,8 +236,24 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
         </div>
       </div>
 
+      {showTransfer && <Transfer onImported={onImported} onMessage={setMessage} />}
+
+      {batch && (
+        <div className="batch">
+          <span>
+            正在联网补全导入的单词 {batch.done} / {batch.total}
+          </span>
+          <div className="progress">
+            <div style={{ width: `${(batch.done / batch.total) * 100}%` }} />
+          </div>
+          <button className="ghost" onClick={() => (batchCancel.current = true)}>
+            停止
+          </button>
+        </div>
+      )}
+
       {words.length === 0 ? (
-        <p className="empty">还没有单词，在上面添加一个吧。</p>
+        <p className="empty">还没有单词，在上面添加一个，或者用「导入 / 导出」批量导入。</p>
       ) : shown.length === 0 ? (
         <p className="empty">没有找到包含「{query.trim()}」的单词。</p>
       ) : (

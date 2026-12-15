@@ -30,11 +30,13 @@
 - `src-tauri/src/srs.rs`：间隔重复调度纯函数 + 单测
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word`，以及联网补全逻辑 `complete()`
+- `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
 - `src/App.tsx`：顶部「单词 / 复习」标签切换
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索
 - `src/Review.tsx`：复习界面、快捷键、例句高亮
+- `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 
 ## 数据模型（schema 版本 3）
 
@@ -56,6 +58,14 @@
 - `update_word` 里如果拼写变了（忽略大小写）：删掉旧 mp3；这次没被手动改过的释义 / 例句清空；然后重新 `complete()`
 - 联网失败不能影响添加或编辑，最多只是字段空着
 
+## 导入导出要点
+
+- 文件路径由前端的系统对话框拿到，传给 Rust 命令；格式按扩展名判断（`.json` 备份，其余按表格）
+- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, ease, intervalDays } | null }] }`；也接受直接是单词数组。不含 `review_log` 和 mp3
+- CSV 导出：UTF-8 带 BOM、CRLF、中文表头。导入：有能认出"单词"列的表头就按表头认列，否则第 1 列单词、第 2 列释义；Tab 分隔自动识别；不是 UTF-8 就按 GBK 解
+- `db::import_entries` 整批一个事务，`INSERT OR IGNORE` 跳过已有单词（不覆盖），文件内重复只保留第一个
+- 导入后由前端逐个调用 `complete_word` 补全，连续失败 3 次就当作没联网，停下来
+
 ## 复习调度要点
 
 - 新词：困难 1 天、良好 2 天、简单 4 天；之后困难 ×1.2、良好 ×ease、简单 ×ease×1.3，并保证四个按钮的间隔严格递增
@@ -65,10 +75,9 @@
 
 ## 待做（大致顺序）
 
-1. 导入导出：CSV / JSON，用于备份和批量建卡
-2. 每日新词上限、复习统计
-3. 调度可以考虑换成 FSRS
-4. 图片（用户暂时不要）
+1. 每日新词上限（导入大量单词后尤其需要）、复习统计
+2. 调度可以考虑换成 FSRS
+3. 图片（用户暂时不要）
 
 ## 常用命令
 
@@ -89,7 +98,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # 运行 Rust 单测
 
 ## 开发约定
 
-- 调度、词典解析、数据库读写等核心逻辑必须有单元测试
+- 调度、词典解析、导入导出解析、数据库读写等核心逻辑必须有单元测试
 - UI 文案用中文
 - 新功能做完后要在开发版窗口里实际点一遍再交付
 - 不提交构建产物（`dist/`、`src-tauri/target/`）、本地数据库和 `.pnpm-store/`

@@ -79,7 +79,10 @@ mod tests {
     #[test]
     fn classifies_responses() {
         assert_eq!(classify(200, "audio/mpeg"), Outcome::Audio);
-        assert_eq!(classify(500, "application/json;charset=UTF-8"), Outcome::NotFound);
+        assert_eq!(
+            classify(500, "application/json;charset=UTF-8"),
+            Outcome::NotFound
+        );
         assert_eq!(classify(200, "application/json"), Outcome::NotFound);
         assert_eq!(classify(502, "text/html"), Outcome::Failed);
         assert_eq!(classify(404, "audio/mpeg"), Outcome::Failed);

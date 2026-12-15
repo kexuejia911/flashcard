@@ -82,7 +82,10 @@ pub fn parse(json: &Value) -> Option<DictInfo> {
             .iter()
             .filter_map(|p| {
                 let en = p.get("sentence").and_then(Value::as_str)?.trim();
-                let zh = p.get("sentence-translation").and_then(Value::as_str)?.trim();
+                let zh = p
+                    .get("sentence-translation")
+                    .and_then(Value::as_str)?
+                    .trim();
                 (!en.is_empty()).then_some((en, zh))
             })
             .min_by_key(|(en, _)| en.chars().count());
@@ -125,7 +128,10 @@ mod tests {
         });
         let info = parse(&j).unwrap();
         assert_eq!(info.pos, "v. n.");
-        assert_eq!(info.meaning, "v. 跑，奔跑；参加（赛跑）；跑垒\nn. 跑步，赛跑");
+        assert_eq!(
+            info.meaning,
+            "v. 跑，奔跑；参加（赛跑）；跑垒\nn. 跑步，赛跑"
+        );
         assert_eq!(info.example, "I run daily.");
         assert_eq!(info.example_zh, "我每天跑步。");
     }
@@ -135,7 +141,10 @@ mod tests {
         let j = json!({ "ec": { "word": { "trs": [
             { "pos": "n.", "tran": "冰淇淋，雪糕：一种冷冻甜点；一客出售的冰淇淋" }
         ]}}});
-        assert_eq!(parse(&j).unwrap().meaning, "n. 冰淇淋，雪糕；一客出售的冰淇淋");
+        assert_eq!(
+            parse(&j).unwrap().meaning,
+            "n. 冰淇淋，雪糕；一客出售的冰淇淋"
+        );
     }
 
     #[test]

@@ -2,13 +2,14 @@ mod audio;
 mod db;
 mod dict;
 mod srs;
+mod transfer;
 
 use db::Word;
-use serde::Serialize;
 use rusqlite::Connection;
+use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{ipc::Response, Manager, State};
+use tauri::{Manager, State, ipc::Response};
 
 struct AppState {
     db: Mutex<Connection>,
@@ -39,7 +40,8 @@ async fn complete(state: &AppState, w: &Word) -> Result<Word, String> {
             Ok(Some(bytes)) => {
                 let name = format!("{}.mp3", w.id);
                 std::fs::write(state.audio_dir.join(&name), bytes).map_err(|e| e.to_string())?;
-                db::set_audio_file(&*state.conn()?, w.id, Some(&name)).map_err(|e| e.to_string())?;
+                db::set_audio_file(&*state.conn()?, w.id, Some(&name))
+                    .map_err(|e| e.to_string())?;
             }
             Ok(None) => {}
             Err(e) => errors.push(format!("发音：{e}")),
@@ -48,7 +50,9 @@ async fn complete(state: &AppState, w: &Word) -> Result<Word, String> {
 
     if w.meaning.is_empty() || w.example.is_empty() {
         match dict::lookup(&state.http, &w.word).await {
-            Ok(Some(info)) => db::fill_dict(&*state.conn()?, w.id, &info).map_err(|e| e.to_string())?,
+            Ok(Some(info)) => {
+                db::fill_dict(&*state.conn()?, w.id, &info).map_err(|e| e.to_string())?
+            }
             Ok(None) => {}
             Err(e) => errors.push(format!("释义：{e}")),
         }
@@ -103,9 +107,21 @@ async fn update_word(
             word: after.word.clone(),
             pos: after.pos.clone(),
             note: after.note.clone(),
-            meaning: if stale_meaning { String::new() } else { after.meaning.clone() },
-            example: if stale_example { String::new() } else { after.example.clone() },
-            example_zh: if stale_example { String::new() } else { after.example_zh.clone() },
+            meaning: if stale_meaning {
+                String::new()
+            } else {
+                after.meaning.clone()
+            },
+            example: if stale_example {
+                String::new()
+            } else {
+                after.example.clone()
+            },
+            example_zh: if stale_example {
+                String::new()
+            } else {
+                after.example_zh.clone()
+            },
         };
         db::update_word(&*state.conn()?, id, &cleared).map_err(|e| e.to_string())?;
     }
@@ -181,9 +197,45 @@ fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Review
     Ok(updated.into())
 }
 
+fn is_ext(path: &str, ext: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// 导出全部单词。按扩展名决定格式：.json 完整备份（含复习进度），.csv 表格。返回导出的单词数。
+#[tauri::command]
+fn export_words(state: State<'_, AppState>, path: String) -> Result<usize, String> {
+    let words = db::list_words(&*state.conn()?).map_err(|e| e.to_string())?;
+    let bytes = if is_ext(&path, "csv") {
+        transfer::to_csv(&words)
+    } else {
+        transfer::to_json(&words, db::now_secs()).into_bytes()
+    };
+    std::fs::write(&path, bytes).map_err(|e| format!("写入文件失败：{e}"))?;
+    Ok(words.len())
+}
+
+/// 从文件导入单词：.json 是备份文件，其他（.csv / .txt）按表格解析。已存在的单词跳过。
+#[tauri::command]
+fn import_words(state: State<'_, AppState>, path: String) -> Result<db::ImportResult, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取文件失败：{e}"))?;
+    let text = transfer::decode_text(&bytes);
+    let entries = if is_ext(&path, "json") {
+        transfer::parse_json(&text)?
+    } else {
+        transfer::parse_csv(&text)?
+    };
+    if entries.is_empty() {
+        return Err("文件里没有找到单词".into());
+    }
+    db::import_entries(&*state.conn()?, &entries, db::now_secs()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
@@ -206,7 +258,9 @@ pub fn run() {
             get_audio,
             delete_word,
             review_queue,
-            review_word
+            review_word,
+            export_words,
+            import_words
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

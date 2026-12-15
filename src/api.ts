@@ -94,6 +94,19 @@ export function matchesQuery(w: Word, query: string): boolean {
 
 export const deleteWord = (id: number) => invoke<void>("delete_word", { id });
 
+export interface ImportResult {
+  added: number;
+  skipped: number;
+  withProgress: number;
+  addedIds: number[];
+}
+
+/** 导出到文件：.json 完整备份，.csv 表格。返回导出的单词数 */
+export const exportWords = (path: string) => invoke<number>("export_words", { path });
+
+/** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
+export const importWords = (path: string) => invoke<ImportResult>("import_words", { path });
+
 /** 联网补全缺的发音 / 释义 / 例句 */
 export const completeWord = (id: number) => invoke<Word>("complete_word", { id });
 

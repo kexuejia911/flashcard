@@ -27,7 +27,12 @@ pub struct SrsState {
 
 impl Default for SrsState {
     fn default() -> Self {
-        SrsState { reps: 0, lapses: 0, ease: 2.5, interval_days: 0 }
+        SrsState {
+            reps: 0,
+            lapses: 0,
+            ease: 2.5,
+            interval_days: 0,
+        }
     }
 }
 
@@ -76,12 +81,20 @@ pub fn schedule(prev: Option<&SrsState>, rating: Rating) -> (SrsState, i64) {
         Rating::Easy => (0.15, easy),
     };
     let next = SrsState {
-        reps: if rating == Rating::Again { 0 } else { s.reps + 1 },
+        reps: if rating == Rating::Again {
+            0
+        } else {
+            s.reps + 1
+        },
         lapses: s.lapses + (rating == Rating::Again) as i64,
         ease: (s.ease + ease_delta).max(MIN_EASE),
         interval_days: interval,
     };
-    let due_in = if rating == Rating::Again { RELEARN_SECS } else { interval * DAY };
+    let due_in = if rating == Rating::Again {
+        RELEARN_SECS
+    } else {
+        interval * DAY
+    };
     (next, due_in)
 }
 
@@ -121,7 +134,12 @@ mod tests {
 
     #[test]
     fn again_resets_and_counts_lapse() {
-        let s = SrsState { reps: 4, lapses: 0, ease: 2.5, interval_days: 30 };
+        let s = SrsState {
+            reps: 4,
+            lapses: 0,
+            ease: 2.5,
+            interval_days: 30,
+        };
         let (n, due) = schedule(Some(&s), Rating::Again);
         assert_eq!(due, RELEARN_SECS);
         assert_eq!(n.reps, 0);
@@ -136,9 +154,17 @@ mod tests {
     fn buttons_are_strictly_increasing() {
         for ease in [1.3, 1.5, 2.5, 3.0] {
             for interval in [1, 2, 3, 10, 100] {
-                let s = SrsState { reps: 2, lapses: 0, ease, interval_days: interval };
+                let s = SrsState {
+                    reps: 2,
+                    lapses: 0,
+                    ease,
+                    interval_days: interval,
+                };
                 let p = previews(Some(&s));
-                assert!(p[0] < p[1] && p[1] < p[2] && p[2] < p[3], "{p:?} ease={ease} i={interval}");
+                assert!(
+                    p[0] < p[1] && p[1] < p[2] && p[2] < p[3],
+                    "{p:?} ease={ease} i={interval}"
+                );
             }
         }
     }
@@ -150,7 +176,15 @@ mod tests {
             s = schedule(Some(&s), Rating::Hard).0;
         }
         assert_eq!(s.ease, MIN_EASE);
-        let big = SrsState { reps: 10, lapses: 0, ease: 3.0, interval_days: 30_000 };
-        assert_eq!(schedule(Some(&big), Rating::Easy).0.interval_days, MAX_INTERVAL_DAYS);
+        let big = SrsState {
+            reps: 10,
+            lapses: 0,
+            ease: 3.0,
+            interval_days: 30_000,
+        };
+        assert_eq!(
+            schedule(Some(&big), Rating::Easy).0.interval_days,
+            MAX_INTERVAL_DAYS
+        );
     }
 }

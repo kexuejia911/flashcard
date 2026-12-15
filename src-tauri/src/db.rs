@@ -1,8 +1,8 @@
 //! 单词与复习数据的 SQLite 存储。所有函数只依赖 `&Connection`，方便用内存数据库做单测。
 
-use crate::srs::SrsState;
-use rusqlite::{params, Connection, OptionalExtension};
 use crate::dict::DictInfo;
+use crate::srs::SrsState;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -285,7 +285,14 @@ pub fn save_review(
              ON CONFLICT(word_id) DO UPDATE SET
                 due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
                 ease = excluded.ease, interval_days = excluded.interval_days",
-            params![word_id, due_at, state.reps, state.lapses, state.ease, state.interval_days],
+            params![
+                word_id,
+                due_at,
+                state.reps,
+                state.lapses,
+                state.ease,
+                state.interval_days
+            ],
         )?;
         conn.execute(
             "INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (?1, ?2, ?3)",
@@ -294,6 +301,80 @@ pub fn save_review(
     })();
     match res {
         Ok(_) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+/// 导入结果
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    /// 新加入的单词数
+    pub added: usize,
+    /// 因为已存在而跳过的单词数
+    pub skipped: usize,
+    /// 新加入的单词里带复习进度的数量
+    pub with_progress: usize,
+    /// 新加入的单词 id（前端据此逐个联网补全）
+    pub added_ids: Vec<i64>,
+}
+
+/// 批量导入。已存在的单词（不区分大小写）跳过，不覆盖；整批在一个事务里。
+pub fn import_entries(
+    conn: &Connection,
+    entries: &[crate::transfer::Entry],
+    now: i64,
+) -> rusqlite::Result<ImportResult> {
+    let mut result = ImportResult::default();
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        for e in entries {
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO words (word, pos, note, meaning, example, example_zh, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    e.word.trim(),
+                    e.pos.trim(),
+                    e.note.trim(),
+                    e.meaning.trim(),
+                    e.example.trim(),
+                    e.example_zh.trim(),
+                    e.created_at.unwrap_or(now)
+                ],
+            )?;
+            if inserted == 0 {
+                result.skipped += 1;
+                continue;
+            }
+            let id = conn.last_insert_rowid();
+            result.added += 1;
+            result.added_ids.push(id);
+            if let Some(r) = &e.review {
+                conn.execute(
+                    "INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        r.due_at,
+                        r.reps.max(0),
+                        r.lapses.max(0),
+                        r.ease.max(1.3),
+                        r.interval_days.max(0)
+                    ],
+                )?;
+                result.with_progress += 1;
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(result)
+        }
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
@@ -312,14 +393,21 @@ mod tests {
     }
 
     fn state(interval_days: i64) -> SrsState {
-        SrsState { reps: 1, lapses: 0, ease: 2.5, interval_days }
+        SrsState {
+            reps: 1,
+            lapses: 0,
+            ease: 2.5,
+            interval_days,
+        }
     }
 
     #[test]
     fn migrate_is_idempotent() {
         let c = mem();
         migrate(&c).unwrap();
-        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, 3);
     }
 
@@ -358,8 +446,12 @@ mod tests {
         assert_eq!(deleted.word, "apple");
         assert_eq!(list_words(&c).unwrap().len(), 1);
         assert_eq!(delete_word(&c, a.id).unwrap(), None);
-        let logs: i64 = c.query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0)).unwrap();
-        let states: i64 = c.query_row("SELECT COUNT(*) FROM review_state", [], |r| r.get(0)).unwrap();
+        let logs: i64 = c
+            .query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0))
+            .unwrap();
+        let states: i64 = c
+            .query_row("SELECT COUNT(*) FROM review_state", [], |r| r.get(0))
+            .unwrap();
         assert_eq!((logs, states), (0, 0));
     }
 
@@ -388,18 +480,36 @@ mod tests {
         };
         let (before, after) = update_word(&c, w.id, &f).unwrap();
         assert_eq!(before.word, "aple");
-        assert_eq!((after.word.as_str(), after.pos.as_str(), after.note.as_str()), ("apple", "n.", "记住"));
-        assert_eq!((after.meaning.as_str(), after.example.as_str()), ("苹果", "I ate an apple."));
+        assert_eq!(
+            (after.word.as_str(), after.pos.as_str(), after.note.as_str()),
+            ("apple", "n.", "记住")
+        );
+        assert_eq!(
+            (after.meaning.as_str(), after.example.as_str()),
+            ("苹果", "I ate an apple.")
+        );
         assert_eq!(after.example_zh, "我吃了个苹果。");
         assert_eq!(after.due_at, Some(999));
         assert_eq!(after.srs, Some(state(5)));
 
-        let named = |word: &str| WordFields { word: word.into(), ..Default::default() };
+        let named = |word: &str| WordFields {
+            word: word.into(),
+            ..Default::default()
+        };
         // 只改大小写自己不算重复
-        assert_eq!(update_word(&c, w.id, &named("Apple")).unwrap().1.word, "Apple");
-        assert_eq!(update_word(&c, w.id, &named("BANANA")), Err(WordError::Duplicate));
+        assert_eq!(
+            update_word(&c, w.id, &named("Apple")).unwrap().1.word,
+            "Apple"
+        );
+        assert_eq!(
+            update_word(&c, w.id, &named("BANANA")),
+            Err(WordError::Duplicate)
+        );
         assert_eq!(update_word(&c, w.id, &named("  ")), Err(WordError::Empty));
-        assert_eq!(update_word(&c, 12345, &named("x")), Err(WordError::NotFound));
+        assert_eq!(
+            update_word(&c, 12345, &named("x")),
+            Err(WordError::NotFound)
+        );
     }
 
     #[test]
@@ -415,11 +525,15 @@ mod tests {
         fill_dict(&c, w.id, &d).unwrap();
         let got = get_word(&c, w.id).unwrap().unwrap();
         assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v. n.", "v. 跑"));
-        assert_eq!((got.example.as_str(), got.example_zh.as_str()), ("I run.", "我跑。"));
+        assert_eq!(
+            (got.example.as_str(), got.example_zh.as_str()),
+            ("I run.", "我跑。")
+        );
 
         // 用户改过的内容不会被覆盖
         let mine = add_word(&c, "walk", "v.", "").unwrap();
-        c.execute("UPDATE words SET meaning = '走' WHERE id = ?1", [mine.id]).unwrap();
+        c.execute("UPDATE words SET meaning = '走' WHERE id = ?1", [mine.id])
+            .unwrap();
         fill_dict(&c, mine.id, &d).unwrap();
         let got = get_word(&c, mine.id).unwrap().unwrap();
         assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v.", "走"));
@@ -431,7 +545,10 @@ mod tests {
         let c = mem();
         let w = add_word(&c, "hello", "", "").unwrap();
         set_audio_file(&c, w.id, Some("1.mp3")).unwrap();
-        assert_eq!(get_word(&c, w.id).unwrap().unwrap().audio_file.as_deref(), Some("1.mp3"));
+        assert_eq!(
+            get_word(&c, w.id).unwrap().unwrap().audio_file.as_deref(),
+            Some("1.mp3")
+        );
         set_audio_file(&c, w.id, None).unwrap();
         assert_eq!(get_word(&c, w.id).unwrap().unwrap().audio_file, None);
     }
@@ -445,7 +562,9 @@ mod tests {
         let got = get_word(&c, w.id).unwrap().unwrap();
         assert_eq!(got.due_at, Some(2000));
         assert_eq!(got.srs, Some(state(5)));
-        let logs: i64 = c.query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0)).unwrap();
+        let logs: i64 = c
+            .query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(logs, 2);
     }
 
@@ -460,8 +579,42 @@ mod tests {
         save_review(&c, due_b.id, &state(1), 200, 3, 0).unwrap();
         save_review(&c, due_a.id, &state(1), 100, 3, 0).unwrap();
 
-        let q: Vec<String> = review_queue(&c, 500).unwrap().into_iter().map(|w| w.word).collect();
+        let q: Vec<String> = review_queue(&c, 500)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.word)
+            .collect();
         assert_eq!(q, vec!["dueA", "dueB", "new1"]);
         assert_eq!(review_queue(&c, 1000).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn import_skips_existing_and_restores_progress() {
+        use crate::transfer::{Entry, ReviewBackup};
+        let c = mem();
+        add_word(&c, "Apple", "", "").unwrap();
+        let entries = vec![
+            Entry { word: "apple".into(), meaning: "不应覆盖".into(), ..Default::default() },
+            Entry {
+                word: "cat".into(),
+                meaning: "猫".into(),
+                created_at: Some(42),
+                review: Some(ReviewBackup { due_at: 777, reps: 3, lapses: 0, ease: 2.6, interval_days: 8 }),
+                ..Default::default()
+            },
+            Entry { word: "dog".into(), ..Default::default() },
+        ];
+        let r = import_entries(&c, &entries, 1000).unwrap();
+        assert_eq!((r.added, r.skipped, r.with_progress), (2, 1, 1));
+        assert_eq!(r.added_ids.len(), 2);
+
+        let cat = get_word(&c, r.added_ids[0]).unwrap().unwrap();
+        assert_eq!((cat.word.as_str(), cat.meaning.as_str(), cat.created_at), ("cat", "猫", 42));
+        assert_eq!(cat.due_at, Some(777));
+        assert_eq!(cat.srs.unwrap().interval_days, 8);
+        let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
+        assert_eq!((dog.created_at, dog.srs), (1000, None));
+        let apple = list_words(&c).unwrap().into_iter().find(|w| w.word == "Apple").unwrap();
+        assert_eq!(apple.meaning, "");
     }
 }
