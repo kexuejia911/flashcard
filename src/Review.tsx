@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ReviewItem, formatDuration, playWord, reviewQueue, reviewWord } from "./api";
+import { ReviewItem, formatDuration, playWord, reviewQueue, reviewWord, speak } from "./api";
 
 type Rating = 1 | 2 | 3 | 4;
 
@@ -60,7 +60,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     [current, revealed, busy, onChanged],
   );
 
-  // 键盘：空格/回车 翻面，1-4 评分，R 重听
+  // 键盘：空格/回车 翻面，1-4 评分，R 重听单词，E 朗读例句
   const handler = useRef<(e: KeyboardEvent) => void>(() => {});
   handler.current = (e: KeyboardEvent) => {
     if (!current || e.repeat) return;
@@ -71,6 +71,8 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       rate(Number(e.key) as Rating);
     } else if (e.key === "r" || e.key === "R") {
       playWord(current.word);
+    } else if ((e.key === "e" || e.key === "E") && revealed && current.word.example) {
+      speak(current.word.example);
     }
   };
   useEffect(() => {
@@ -128,11 +130,27 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 
         {revealed ? (
           <div className="card-back">
-            {w.pos && <div className="card-pos">{w.pos}</div>}
-            {w.note ? (
-              <div className="card-note">{w.note}</div>
+            {w.meaning ? (
+              <div className="card-meaning">{w.meaning}</div>
             ) : (
-              !w.pos && <div className="card-empty">（没有填写词性和备注）</div>
+              w.pos && <div className="card-pos">{w.pos}</div>
+            )}
+            {w.example && (
+              <div className="card-example">
+                <div className="card-example-en">
+                  <span>
+                    <Highlight text={w.example} word={w.word} />
+                  </span>
+                  <button className="mini-play" title="朗读例句（E）" onClick={() => speak(w.example)}>
+                    🔊
+                  </button>
+                </div>
+                {w.exampleZh && <div className="card-example-zh">{w.exampleZh}</div>}
+              </div>
+            )}
+            {w.note && <div className="card-note">备注：{w.note}</div>}
+            {!w.meaning && !w.pos && !w.example && !w.note && (
+              <div className="card-empty">（还没有释义和例句，可以在「单词」页点「联网补全」）</div>
             )}
           </div>
         ) : (
@@ -161,5 +179,20 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 
       {error && <p className="msg error">{error}</p>}
     </div>
+  );
+}
+
+/** 例句里把单词（含 -s/-ed/-ing 等变形，粗略匹配词头）加粗 */
+function Highlight({ text, word }: { text: string; word: string }) {
+  const w = word.trim();
+  const cut = w.replace(/e$/i, "");
+  const stem = cut.length >= 3 ? cut : w;
+  if (stem.length < 2) return <>{text}</>;
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(\\b${escaped}[a-z]*)`, "gi"));
+  return (
+    <>
+      {parts.map((p, i) => (i % 2 === 1 ? <b key={i}>{p}</b> : p))}
+    </>
   );
 }

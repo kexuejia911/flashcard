@@ -2,7 +2,8 @@
 
 use crate::srs::SrsState;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use crate::dict::DictInfo;
+use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -12,8 +13,14 @@ pub struct Word {
     pub word: String,
     /// 词性，如 n. / v. / adj.，可为空
     pub pos: String,
-    /// 备注（释义、例句等随便写）
+    /// 用户自己的备注
     pub note: String,
+    /// 中文释义（自动从词典获取，可编辑），每个词性一行
+    pub meaning: String,
+    /// 英文例句（自动获取，可编辑）
+    pub example: String,
+    /// 例句中文翻译
+    pub example_zh: String,
     /// 本地保存的真人发音文件名（位于数据目录 audio/ 下），没有则为 None
     pub audio_file: Option<String>,
     /// 创建时间，Unix 秒
@@ -61,6 +68,14 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 2;",
         )?;
     }
+    if version < 3 {
+        conn.execute_batch(
+            "ALTER TABLE words ADD COLUMN meaning    TEXT NOT NULL DEFAULT '';
+            ALTER TABLE words ADD COLUMN example    TEXT NOT NULL DEFAULT '';
+            ALTER TABLE words ADD COLUMN example_zh TEXT NOT NULL DEFAULT '';
+            PRAGMA user_version = 3;",
+        )?;
+    }
     Ok(())
 }
 
@@ -72,7 +87,8 @@ pub fn now_secs() -> i64 {
 }
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
-        rs.due_at, rs.reps, rs.lapses, rs.ease, rs.interval_days
+        rs.due_at, rs.reps, rs.lapses, rs.ease, rs.interval_days,
+        w.meaning, w.example, w.example_zh
     FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
 
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
@@ -91,6 +107,9 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         word: r.get(1)?,
         pos: r.get(2)?,
         note: r.get(3)?,
+        meaning: r.get(11)?,
+        example: r.get(12)?,
+        example_zh: r.get(13)?,
         audio_file: r.get(4)?,
         created_at: r.get(5)?,
         due_at,
@@ -158,26 +177,55 @@ pub fn add_word(conn: &Connection, word: &str, pos: &str, note: &str) -> Result<
     get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
-/// 修改单词的拼写、词性、备注。复习进度和发音文件不在这里处理。
+/// 编辑单词时可修改的字段
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordFields {
+    pub word: String,
+    pub pos: String,
+    pub note: String,
+    pub meaning: String,
+    pub example: String,
+    pub example_zh: String,
+}
+
+/// 修改单词的各个文本字段。复习进度和发音文件不在这里处理。
 /// 返回 (修改前, 修改后)，调用方可据此判断拼写是否变了。
-pub fn update_word(
-    conn: &Connection,
-    id: i64,
-    word: &str,
-    pos: &str,
-    note: &str,
-) -> Result<(Word, Word), WordError> {
-    let word = word.trim();
+pub fn update_word(conn: &Connection, id: i64, f: &WordFields) -> Result<(Word, Word), WordError> {
+    let word = f.word.trim();
     if word.is_empty() {
         return Err(WordError::Empty);
     }
     let before = get_word(conn, id)?.ok_or(WordError::NotFound)?;
     conn.execute(
-        "UPDATE words SET word = ?1, pos = ?2, note = ?3 WHERE id = ?4",
-        params![word, pos.trim(), note.trim(), id],
+        "UPDATE words SET word = ?1, pos = ?2, note = ?3, meaning = ?4, example = ?5, example_zh = ?6
+         WHERE id = ?7",
+        params![
+            word,
+            f.pos.trim(),
+            f.note.trim(),
+            f.meaning.trim(),
+            f.example.trim(),
+            f.example_zh.trim(),
+            id
+        ],
     )?;
     let after = get_word(conn, id)?.ok_or(WordError::NotFound)?;
     Ok((before, after))
+}
+
+/// 用词典结果填充"还空着"的字段（词性 / 释义 / 例句），不覆盖用户已填的内容。
+pub fn fill_dict(conn: &Connection, id: i64, d: &DictInfo) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE words SET
+            pos        = CASE WHEN pos = '' THEN ?1 ELSE pos END,
+            meaning    = CASE WHEN meaning = '' THEN ?2 ELSE meaning END,
+            example    = CASE WHEN example = '' THEN ?3 ELSE example END,
+            example_zh = CASE WHEN example = '' THEN ?4 ELSE example_zh END
+         WHERE id = ?5",
+        params![d.pos, d.meaning, d.example, d.example_zh, id],
+    )?;
+    Ok(())
 }
 
 pub fn set_audio_file(conn: &Connection, id: i64, file: Option<&str>) -> rusqlite::Result<()> {
@@ -272,7 +320,7 @@ mod tests {
         let c = mem();
         migrate(&c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
     }
 
     #[test]
@@ -291,6 +339,7 @@ mod tests {
         assert_eq!(ws.len(), 1);
         assert_eq!(ws[0].word, "old");
         assert_eq!(ws[0].srs, None);
+        assert_eq!((ws[0].meaning.as_str(), ws[0].example.as_str()), ("", ""));
     }
 
     #[test]
@@ -329,17 +378,52 @@ mod tests {
         add_word(&c, "banana", "", "").unwrap();
         save_review(&c, w.id, &state(5), 999, 3, 0).unwrap();
 
-        let (before, after) = update_word(&c, w.id, " apple ", "n.", " 苹果 ").unwrap();
+        let f = WordFields {
+            word: " apple ".into(),
+            pos: "n.".into(),
+            note: " 记住 ".into(),
+            meaning: "苹果".into(),
+            example: "I ate an apple.".into(),
+            example_zh: "我吃了个苹果。".into(),
+        };
+        let (before, after) = update_word(&c, w.id, &f).unwrap();
         assert_eq!(before.word, "aple");
-        assert_eq!((after.word.as_str(), after.pos.as_str(), after.note.as_str()), ("apple", "n.", "苹果"));
+        assert_eq!((after.word.as_str(), after.pos.as_str(), after.note.as_str()), ("apple", "n.", "记住"));
+        assert_eq!((after.meaning.as_str(), after.example.as_str()), ("苹果", "I ate an apple."));
+        assert_eq!(after.example_zh, "我吃了个苹果。");
         assert_eq!(after.due_at, Some(999));
         assert_eq!(after.srs, Some(state(5)));
 
+        let named = |word: &str| WordFields { word: word.into(), ..Default::default() };
         // 只改大小写自己不算重复
-        assert_eq!(update_word(&c, w.id, "Apple", "", "").unwrap().1.word, "Apple");
-        assert_eq!(update_word(&c, w.id, "BANANA", "", ""), Err(WordError::Duplicate));
-        assert_eq!(update_word(&c, w.id, "  ", "", ""), Err(WordError::Empty));
-        assert_eq!(update_word(&c, 12345, "x", "", ""), Err(WordError::NotFound));
+        assert_eq!(update_word(&c, w.id, &named("Apple")).unwrap().1.word, "Apple");
+        assert_eq!(update_word(&c, w.id, &named("BANANA")), Err(WordError::Duplicate));
+        assert_eq!(update_word(&c, w.id, &named("  ")), Err(WordError::Empty));
+        assert_eq!(update_word(&c, 12345, &named("x")), Err(WordError::NotFound));
+    }
+
+    #[test]
+    fn fill_dict_only_fills_empty_fields() {
+        let c = mem();
+        let w = add_word(&c, "run", "", "").unwrap();
+        let d = DictInfo {
+            pos: "v. n.".into(),
+            meaning: "v. 跑".into(),
+            example: "I run.".into(),
+            example_zh: "我跑。".into(),
+        };
+        fill_dict(&c, w.id, &d).unwrap();
+        let got = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v. n.", "v. 跑"));
+        assert_eq!((got.example.as_str(), got.example_zh.as_str()), ("I run.", "我跑。"));
+
+        // 用户改过的内容不会被覆盖
+        let mine = add_word(&c, "walk", "v.", "").unwrap();
+        c.execute("UPDATE words SET meaning = '走' WHERE id = ?1", [mine.id]).unwrap();
+        fill_dict(&c, mine.id, &d).unwrap();
+        let got = get_word(&c, mine.id).unwrap().unwrap();
+        assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v.", "走"));
+        assert_eq!(got.example, "I run.");
     }
 
     #[test]

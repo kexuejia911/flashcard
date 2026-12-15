@@ -59,7 +59,7 @@ pub async fn download(client: &reqwest::Client, word: &str) -> Result<Option<Vec
 }
 
 /// 对查询参数做百分号编码（单词里可能有空格、撇号等）。
-fn urlencode(s: &str) -> String {
+pub fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.trim().bytes() {
         match b {

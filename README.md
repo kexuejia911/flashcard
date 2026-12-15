@@ -1,7 +1,76 @@
-# Tauri + React + Typescript
+# Flashcard
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+一个本地的**英文单词记忆卡片**桌面软件（Windows）。
 
-## Recommended IDE Setup
+只要输入英文单词，就会自动获取真人发音、中文释义和英文例句，然后按间隔重复的节奏安排复习。数据都存在本机，不需要账号。
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## 功能
+
+- **添加单词**：只填英文单词（备注可选）。联网时会自动获取：
+  - 真人发音（美音 mp3，下载到本地，之后离线也能播放）
+  - 词性和中文释义（每个词性一行，最多 3 个义项）
+  - 一句英文例句和它的中文翻译
+- **读音**：点 🔊 播放。没有真人发音的词用 Windows 自带英文语音朗读，标"系统语音"
+- **编辑**：在列表里直接修改单词、词性、释义、例句、备注。改了拼写会重新获取发音和释义，复习进度保留
+- **联网补全**：添加时没联网，或者缺发音 / 释义 / 例句的词，可以点「联网补全」
+- **搜索**：按单词、释义、例句、备注搜索，可以搜中文
+- **删除**：点两次确认删除
+- **复习**：先看单词，回想意思，再翻面看释义和例句，然后按记忆程度打分
+
+## 快捷键
+
+| 位置 | 按键 | 作用 |
+| --- | --- | --- |
+| 单词页 | Ctrl+F | 跳到搜索框 |
+| 单词页 | Esc | 清空搜索 / 取消编辑 |
+| 编辑时 | Ctrl+回车 | 保存 |
+| 复习页 | 空格 / 回车 | 翻面 |
+| 复习页 | 1 / 2 / 3 / 4 | 重来 / 困难 / 良好 / 简单 |
+| 复习页 | R | 重听单词 |
+| 复习页 | E | 朗读例句 |
+
+## 复习是怎么安排的
+
+采用简化版 SM-2 间隔重复算法：
+
+- **新词**：困难 1 天、良好 2 天、简单 4 天后再复习
+- **之后**：选"良好"时，间隔大约乘以 2.5，越熟练间隔越长
+- **重来**：10 分钟后再出现，这一轮复习里会再考一次，之后从头开始
+- 每个评分按钮上都标着"多久后再出现"
+- 今天内到期的词，当天随时都能复习
+
+## 数据存放
+
+所有数据都在 `%APPDATA%\com.kexuejia.flashcard\`：
+
+- `flashcard.db`：单词和复习记录（SQLite）
+- `audio\`：下载的真人发音
+
+备份时把整个文件夹复制走即可。
+
+## 数据来源
+
+发音、释义、例句都来自有道词典网页版的公开接口。这不是官方 API，以后可能失效：
+
+- 失效或没联网时，单词照样能添加，只是这些内容会空着
+- 读音会退回 Windows 系统语音
+- 等能联网了，再点「联网补全」就行
+
+## 开发
+
+需要先装好：
+
+- Node.js
+- pnpm
+- Rust（MSVC 工具链）
+- Visual Studio C++ 生成工具
+- WebView2（Windows 11 自带）
+
+```powershell
+pnpm install        # 安装依赖
+pnpm tauri dev      # 开发模式运行
+pnpm tauri build    # 打包 exe 和安装包（输出在 src-tauri/target/release/）
+cargo test --manifest-path src-tauri/Cargo.toml   # 运行单元测试
+```
+
+技术栈：Tauri 2（Rust）+ React + TypeScript + Vite + SQLite。

@@ -458,3 +458,153 @@ kbd {
 .edit-form .msg {
   margin-top: 6px;
 }
+
+/* ---------- 释义与例句 ---------- */
+
+.word-list li {
+  align-items: flex-start;
+}
+
+.word-list li .play {
+  margin-top: 2px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.meaning {
+  margin-top: 2px;
+  color: #1f2328;
+  font-size: 14px;
+  white-space: pre-line;
+}
+
+.example {
+  margin-top: 4px;
+  font-size: 13px;
+  color: #6b7280;
+  display: flex;
+  flex-direction: column;
+}
+
+.example-en {
+  font-style: italic;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.example-en:hover {
+  color: #4f6bed;
+}
+
+.word-list .note {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-row {
+  display: flex;
+  gap: 8px;
+}
+
+.edit-row .word-input {
+  flex: 1;
+}
+
+.edit-form label {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: start;
+  gap: 8px;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.edit-form label > input,
+.edit-form label > textarea {
+  color: #1f2328;
+  line-height: 1.5;
+}
+
+.edit-form label {
+  line-height: 36px;
+}
+
+textarea {
+  font: inherit;
+  line-height: 1.5;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  padding: 8px 10px;
+  outline: none;
+  resize: vertical;
+}
+
+textarea:focus {
+  border-color: #4f6bed;
+  box-shadow: 0 0 0 3px rgba(79, 107, 237, 0.15);
+}
+
+.edit-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.card-meaning {
+  font-size: 18px;
+  white-space: pre-line;
+  line-height: 1.7;
+}
+
+.card-example {
+  margin-top: 16px;
+  padding: 12px 16px;
+  background: #f8f9fb;
+  border-radius: 10px;
+  text-align: left;
+}
+
+.card-example-en {
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-example-en b {
+  color: #4f6bed;
+}
+
+.card-example-zh {
+  margin-top: 4px;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+.mini-play {
+  background: transparent;
+  color: inherit;
+  padding: 0 4px;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.mini-play:hover:not(:disabled) {
+  background: #eef1fe;
+}
+
+.card-note {
+  margin-top: 12px;
+  font-size: 15px;
+  color: #4b5563;
+}

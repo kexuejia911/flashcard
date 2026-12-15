@@ -1,27 +1,42 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
   Word,
+  WordFields,
   addWord,
+  completeWord,
   deleteWord,
-  fetchAudio,
+  describeAuto,
   formatDue,
+  isIncomplete,
   listWords,
   matchesQuery,
   playWord,
+  speak,
   updateWord,
 } from "./api";
 
 const POS_OPTIONS = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "pron.", "phr."];
 
+/** 根据拿到的自动内容生成提示，如"已添加「x」：真人发音、释义、例句已自动获取" */
+function autoMessage(prefix: string, w: Word) {
+  const { got, missing } = describeAuto(w);
+  if (missing.length === 0) return { text: `${prefix}，${got.join("、")}已自动获取` };
+  const tail = missing.includes("真人发音") ? "（读音将使用系统语音）" : "";
+  return {
+    text: got.length
+      ? `${prefix}，${got.join("、")}已获取；没取到${missing.join("、")}${tail}`
+      : `${prefix}，没取到${missing.join("、")}${tail}`,
+  };
+}
+
 export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [words, setWords] = useState<Word[]>([]);
   const [word, setWord] = useState("");
-  const [pos, setPos] = useState("");
   const [note, setNote] = useState("");
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [fetchingId, setFetchingId] = useState<number | null>(null);
+  const [completingId, setCompletingId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const wordInput = useRef<HTMLInputElement>(null);
@@ -46,23 +61,21 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       .catch((e) => setMessage({ text: String(e), error: true }));
   }, []);
 
+  const replace = (updated: Word) =>
+    setWords((ws) => ws.map((x) => (x.id === updated.id ? updated : x)));
+
   async function onAdd(e: FormEvent) {
     e.preventDefault();
     if (!word.trim() || adding) return;
     setAdding(true);
     setMessage(null);
     try {
-      const w = await addWord(word, pos, note);
+      const w = await addWord(word, note);
       setWords((ws) => [w, ...ws]);
       onChanged();
       setWord("");
-      setPos("");
       setNote("");
-      setMessage({
-        text: w.audioFile
-          ? `已添加「${w.word}」，并下载了真人发音`
-          : `已添加「${w.word}」，没取到真人发音，将使用系统语音`,
-      });
+      setMessage(autoMessage(`已添加「${w.word}」`, w));
       wordInput.current?.focus();
     } catch (err) {
       setMessage({ text: String(err), error: true });
@@ -87,34 +100,26 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     }
   }
 
-  async function onFetchAudio(w: Word) {
-    setFetchingId(w.id);
+  async function onComplete(w: Word) {
+    setCompletingId(w.id);
     try {
-      const updated = await fetchAudio(w.id);
-      setWords((ws) => ws.map((x) => (x.id === w.id ? updated : x)));
-      setMessage(
-        updated.audioFile
-          ? { text: `已下载「${w.word}」的真人发音` }
-          : { text: `词典里没有「${w.word}」的真人发音`, error: true },
-      );
+      const updated = await completeWord(w.id);
+      replace(updated);
+      setMessage(autoMessage(`「${w.word}」联网补全完成`, updated));
     } catch (err) {
       setMessage({ text: String(err), error: true });
     } finally {
-      setFetchingId(null);
+      setCompletingId(null);
     }
   }
 
-  async function onSave(id: number, word: string, pos: string, note: string) {
+  async function onSave(id: number, fields: WordFields) {
     const old = words.find((w) => w.id === id);
-    const updated = await updateWord(id, word, pos, note); // 出错时抛给编辑框显示
-    setWords((ws) => ws.map((x) => (x.id === id ? updated : x)));
+    const updated = await updateWord(id, fields); // 出错时抛给编辑框显示
+    replace(updated);
     setEditingId(null);
     if (old && old.word.toLowerCase() !== updated.word.toLowerCase()) {
-      setMessage(
-        updated.audioFile
-          ? { text: `已修改为「${updated.word}」，并重新下载了真人发音` }
-          : { text: `已修改为「${updated.word}」，没取到真人发音，将使用系统语音` },
-      );
+      setMessage(autoMessage(`已修改为「${updated.word}」`, updated));
     } else {
       setMessage({ text: `已保存「${updated.word}」` });
     }
@@ -124,7 +129,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
 
   return (
     <>
-
       <form className="add-form" onSubmit={onAdd}>
         <input
           ref={wordInput}
@@ -136,27 +140,22 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
           spellCheck={false}
         />
         <input
-          className="pos-input"
-          value={pos}
-          onChange={(e) => setPos(e.target.value)}
-          placeholder="词性"
-          list="pos-options"
-        />
-        <datalist id="pos-options">
-          {POS_OPTIONS.map((p) => (
-            <option key={p} value={p} />
-          ))}
-        </datalist>
-        <input
           className="note-input"
           value={note}
           onChange={(e) => setNote(e.target.value)}
-          placeholder="备注（释义、例句…）"
+          placeholder="备注（可选）"
         />
         <button type="submit" disabled={!word.trim() || adding}>
           {adding ? "添加中…" : "添加"}
         </button>
       </form>
+
+      {/* 编辑表单的词性候选 */}
+      <datalist id="pos-options">
+        {POS_OPTIONS.map((p) => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
 
       {message && <p className={message.error ? "msg error" : "msg"}>{message.text}</p>}
 
@@ -170,7 +169,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            placeholder="搜索单词、词性、备注（Ctrl+F）"
+            placeholder="搜索单词、释义、例句（Ctrl+F）"
             spellCheck={false}
           />
           {query && (
@@ -192,48 +191,64 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
               <EditRow
                 key={w.id}
                 word={w}
-                onSave={(word, pos, note) => onSave(w.id, word, pos, note)}
+                onSave={(fields) => onSave(w.id, fields)}
                 onCancel={() => setEditingId(null)}
               />
             ) : (
-            <li key={w.id} onMouseLeave={() => confirmId === w.id && setConfirmId(null)}>
-              <button
-                className="play"
-                title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
-                onClick={() => playWord(w)}
-              >
-                🔊
-              </button>
-              <div className="info">
-                <div className="line">
-                  <span className="word">{w.word}</span>
-                  {w.pos && <span className="pos">{w.pos}</span>}
-                  <span className={w.audioFile ? "tag real" : "tag tts"}>
-                    {w.audioFile ? "真人" : "系统语音"}
-                  </span>
-                  <span className="due">{formatDue(w)}</span>
-                </div>
-                {w.note && <div className="note">{w.note}</div>}
-              </div>
-              {!w.audioFile && (
+              <li key={w.id} onMouseLeave={() => confirmId === w.id && setConfirmId(null)}>
                 <button
-                  className="ghost"
-                  disabled={fetchingId === w.id}
-                  onClick={() => onFetchAudio(w)}
+                  className="play"
+                  title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
+                  onClick={() => playWord(w)}
                 >
-                  {fetchingId === w.id ? "获取中…" : "获取真人发音"}
+                  🔊
                 </button>
-              )}
-              <button className="ghost" onClick={() => setEditingId(w.id)}>
-                编辑
-              </button>
-              <button
-                className={confirmId === w.id ? "danger confirm" : "danger"}
-                onClick={() => onDelete(w.id)}
-              >
-                {confirmId === w.id ? "确认删除" : "删除"}
-              </button>
-            </li>
+                <div className="info">
+                  <div className="line">
+                    <span className="word">{w.word}</span>
+                    {w.pos && <span className="pos">{w.pos}</span>}
+                    <span className={w.audioFile ? "tag real" : "tag tts"}>
+                      {w.audioFile ? "真人" : "系统语音"}
+                    </span>
+                    <span className="due">{formatDue(w)}</span>
+                  </div>
+                  {w.meaning && <div className="meaning">{w.meaning}</div>}
+                  {w.example && (
+                    <div className="example">
+                      <span
+                        className="example-en"
+                        title="点击朗读例句"
+                        onClick={() => speak(w.example)}
+                      >
+                        {w.example}
+                      </span>
+                      {w.exampleZh && <span className="example-zh">{w.exampleZh}</span>}
+                    </div>
+                  )}
+                  {w.note && <div className="note">备注：{w.note}</div>}
+                </div>
+                <div className="actions">
+                  {isIncomplete(w) && (
+                    <button
+                      className="ghost"
+                      disabled={completingId === w.id}
+                      title={`联网获取：${describeAuto(w).missing.join("、")}`}
+                      onClick={() => onComplete(w)}
+                    >
+                      {completingId === w.id ? "补全中…" : "联网补全"}
+                    </button>
+                  )}
+                  <button className="ghost" onClick={() => setEditingId(w.id)}>
+                    编辑
+                  </button>
+                  <button
+                    className={confirmId === w.id ? "danger confirm" : "danger"}
+                    onClick={() => onDelete(w.id)}
+                  >
+                    {confirmId === w.id ? "确认删除" : "删除"}
+                  </button>
+                </div>
+              </li>
             ),
           )}
         </ul>
@@ -242,29 +257,36 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-/** 行内编辑：回车保存，Esc 取消 */
+/** 行内编辑：Ctrl+回车 保存，Esc 取消 */
 function EditRow({
   word: w,
   onSave,
   onCancel,
 }: {
   word: Word;
-  onSave: (word: string, pos: string, note: string) => Promise<void>;
+  onSave: (fields: WordFields) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [word, setWord] = useState(w.word);
-  const [pos, setPos] = useState(w.pos);
-  const [note, setNote] = useState(w.note);
+  const [f, setF] = useState<WordFields>({
+    word: w.word,
+    pos: w.pos,
+    note: w.note,
+    meaning: w.meaning,
+    example: w.example,
+    exampleZh: w.exampleZh,
+  });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const set = (key: keyof WordFields) => (e: { target: { value: string } }) =>
+    setF((old) => ({ ...old, [key]: e.target.value }));
 
   async function save(e?: FormEvent) {
     e?.preventDefault();
-    if (!word.trim() || saving) return;
+    if (!f.word.trim() || saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onSave(word, pos, note);
+      await onSave(f);
     } catch (err) {
       setError(String(err));
       setSaving(false);
@@ -273,40 +295,55 @@ function EditRow({
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.key === "Escape") onCancel();
+    // 释义是多行文本框，回车换行；Ctrl+回车 在哪儿都能保存
+    if (e.key === "Enter" && e.ctrlKey) save();
   }
 
   return (
     <li className="editing">
       <form className="edit-form" onSubmit={save} onKeyDown={onKeyDown}>
-        <div className="edit-fields">
+        <div className="edit-row">
           <input
             className="word-input"
-            value={word}
-            onChange={(e) => setWord(e.target.value)}
+            value={f.word}
+            onChange={set("word")}
             placeholder="英文单词"
             autoFocus
             spellCheck={false}
           />
           <input
             className="pos-input"
-            value={pos}
-            onChange={(e) => setPos(e.target.value)}
+            value={f.pos}
+            onChange={set("pos")}
             placeholder="词性"
             list="pos-options"
           />
-          <input
-            className="note-input"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="备注（释义、例句…）"
-          />
-          <button type="submit" disabled={!word.trim() || saving}>
+          <button type="submit" disabled={!f.word.trim() || saving}>
             {saving ? "保存中…" : "保存"}
           </button>
           <button type="button" className="ghost" onClick={onCancel}>
             取消
           </button>
         </div>
+        <label>
+          中文释义
+          <textarea value={f.meaning} onChange={set("meaning")} rows={2} />
+        </label>
+        <label>
+          英文例句
+          <input value={f.example} onChange={set("example")} spellCheck={false} />
+        </label>
+        <label>
+          例句翻译
+          <input value={f.exampleZh} onChange={set("exampleZh")} />
+        </label>
+        <label>
+          备注
+          <input value={f.note} onChange={set("note")} />
+        </label>
+        <p className="edit-hint">
+          Ctrl+回车 保存 · Esc 取消 · 改了单词拼写时，没手动改过的释义和例句会按新单词重新获取
+        </p>
         {error && <p className="msg error">{error}</p>}
       </form>
     </li>

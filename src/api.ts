@@ -5,8 +5,14 @@ export interface Word {
   word: string;
   /** 词性，如 n. / v. / adj. */
   pos: string;
-  /** 备注 */
+  /** 用户自己的备注 */
   note: string;
+  /** 中文释义（自动获取，可编辑），每个词性一行 */
+  meaning: string;
+  /** 英文例句 */
+  example: string;
+  /** 例句中文翻译 */
+  exampleZh: string;
   /** 本地真人发音文件名，没有则为 null */
   audioFile: string | null;
   createdAt: number;
@@ -68,22 +74,44 @@ export function formatDue(w: Word): string {
   return days === 1 ? "明天复习" : `${days}天后复习`;
 }
 
-export const addWord = (word: string, pos: string, note: string) =>
-  invoke<Word>("add_word", { word, pos, note });
+/** 添加单词；词性、释义、例句、发音都由后端联网自动获取 */
+export const addWord = (word: string, note: string) => invoke<Word>("add_word", { word, note });
 
-export const updateWord = (id: number, word: string, pos: string, note: string) =>
-  invoke<Word>("update_word", { id, word, pos, note });
+/** 编辑时可修改的字段 */
+export type WordFields = Pick<Word, "word" | "pos" | "note" | "meaning" | "example" | "exampleZh">;
 
-/** 搜索：单词、词性、备注里包含关键字（不区分大小写） */
+export const updateWord = (id: number, fields: WordFields) =>
+  invoke<Word>("update_word", { id, fields });
+
+/** 搜索：单词、词性、释义、例句、备注里包含关键字（不区分大小写，可搜中文） */
 export function matchesQuery(w: Word, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  return [w.word, w.pos, w.note].some((s) => s.toLowerCase().includes(q));
+  return [w.word, w.pos, w.meaning, w.example, w.exampleZh, w.note].some((s) =>
+    s.toLowerCase().includes(q),
+  );
 }
 
-export const deleteWord =(id: number) => invoke<void>("delete_word", { id });
+export const deleteWord = (id: number) => invoke<void>("delete_word", { id });
 
-export const fetchAudio = (id: number) => invoke<Word>("fetch_audio", { id });
+/** 联网补全缺的发音 / 释义 / 例句 */
+export const completeWord = (id: number) => invoke<Word>("complete_word", { id });
+
+/** 是否还有可以联网补全的内容 */
+export const isIncomplete = (w: Word) => !w.audioFile || !w.meaning || !w.example;
+
+/** 描述一个单词的自动内容拿到了哪些，如"真人发音、释义、例句" */
+export function describeAuto(w: Word): { got: string[]; missing: string[] } {
+  const items: [string, boolean][] = [
+    ["真人发音", !!w.audioFile],
+    ["释义", !!w.meaning],
+    ["例句", !!w.example],
+  ];
+  return {
+    got: items.filter(([, ok]) => ok).map(([n]) => n),
+    missing: items.filter(([, ok]) => !ok).map(([n]) => n),
+  };
+}
 
 let current: HTMLAudioElement | null = null;
 
@@ -107,7 +135,10 @@ export async function playWord(w: Word): Promise<void> {
   speak(w.word);
 }
 
-function speak(text: string) {
+/** 用系统英文语音朗读任意文本（例句） */
+export function speak(text: string) {
+  current?.pause();
+  speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "en-US";
   const voice = speechSynthesis.getVoices().find((v) => v.lang.startsWith("en"));
