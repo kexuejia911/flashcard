@@ -47,10 +47,11 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
         <Tile label="连续复习" value={s.streak} unit="天" />
       </section>
 
-      <section className="stat-box">
+      <section className="stat-box progress-box">
         <h3>单词进度</h3>
         <div className="stack">
           <div className="seg mastered" style={{ width: pct(s.mastered) }} />
+          <div className="seg young" style={{ width: pct(s.young) }} />
           <div className="seg learning" style={{ width: pct(s.learning) }} />
           <div className="seg fresh" style={{ width: pct(s.newWords) }} />
         </div>
@@ -58,6 +59,10 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
           <span>
             <i className="mastered" />
             已掌握 {s.mastered}
+          </span>
+          <span>
+            <i className="young" />
+            巩固中 {s.young}
           </span>
           <span>
             <i className="learning" />
@@ -71,10 +76,12 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
             共 {s.total} 个 · 累计复习 {s.totalReviews} 次
           </span>
         </div>
-        <p className="muted small">复习间隔达到 21 天算"已掌握"。</p>
+        <p className="muted small">
+          学习中：刚学或刚忘，当天还要再练几遍；巩固中：已按天安排复习；已掌握：复习间隔达到 21 天。
+        </p>
       </section>
 
-      <section className="stat-box">
+      <section className="stat-box history-box">
         <h3>最近 30 天复习次数</h3>
         <div className="bars">
           {s.history.map((n, i) => {
@@ -93,7 +100,7 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
         </div>
       </section>
 
-      <section className="stat-box">
+      <section className="stat-box forecast-box">
         <h3>未来 7 天要复习</h3>
         <div className="bars short">
           {s.forecast.map((n, i) => (
@@ -111,7 +118,7 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
         <p className="muted small">不含新词。今天的数字包括之前没复习完的。</p>
       </section>
 
-      <section className="stat-box">
+      <section className="stat-box settings-box">
         <h3>设置</h3>
         <label className="setting">
           每天最多学

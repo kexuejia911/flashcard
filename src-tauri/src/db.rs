@@ -1,7 +1,7 @@
 //! 单词与复习数据的 SQLite 存储。所有函数只依赖 `&Connection`，方便用内存数据库做单测。
 
 use crate::dict::DictInfo;
-use crate::srs::SrsState;
+use crate::srs::{Phase, SrsState};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,7 +32,7 @@ pub struct Word {
 }
 
 /// 当前表结构版本
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 打开数据库后调用：按 `PRAGMA user_version` 逐步迁移表结构。
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -87,6 +87,18 @@ fn migrate_to(conn: &Connection, target: i64) -> rusqlite::Result<()> {
     if version < 4 && target >= 4 {
         migrate_v4(conn)?;
     }
+    if version < 5 && target >= 5 {
+        // v5：加学习阶段（1 学习中 / 2 复习 / 3 重新学习）和步骤，规则同 srs::Phase::infer
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE review_state ADD COLUMN phase INTEGER NOT NULL DEFAULT 2;
+             ALTER TABLE review_state ADD COLUMN step  INTEGER NOT NULL DEFAULT 0;
+             UPDATE review_state SET phase = CASE
+                WHEN interval_days > 0 THEN 2 WHEN lapses > 0 THEN 3 ELSE 1 END;
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -135,13 +147,15 @@ pub fn now_secs() -> i64 {
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
         rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
-        rs.last_review, w.meaning, w.example, w.example_zh
+        rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step
     FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
 
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
     let due_at: Option<i64> = r.get(6)?;
     let srs = match due_at {
         Some(_) => Some(SrsState {
+            phase: Phase::from_i64(r.get(16)?),
+            step: r.get(17)?,
             reps: r.get(7)?,
             lapses: r.get(8)?,
             stability: r.get(9)?,
@@ -348,8 +362,10 @@ pub struct Stats {
     pub total: i64,
     /// 还没学过的新词
     pub new_words: i64,
-    /// 学习中（间隔 < 21 天）
+    /// 学习中（还在学习 / 重学步骤里）
     pub learning: i64,
+    /// 巩固中（已进入复习，间隔 < 21 天）
+    pub young: i64,
     /// 已掌握（间隔 ≥ 21 天）
     pub mastered: i64,
     pub today_reviews: i64,
@@ -379,15 +395,17 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
     conn.query_row(
         "SELECT COUNT(*),
                 COALESCE(SUM(rs.word_id IS NULL), 0),
-                COALESCE(SUM(rs.interval_days < ?1), 0),
-                COALESCE(SUM(rs.interval_days >= ?1), 0)
+                COALESCE(SUM(rs.phase <> 2), 0),
+                COALESCE(SUM(rs.phase = 2 AND rs.interval_days < ?1), 0),
+                COALESCE(SUM(rs.phase = 2 AND rs.interval_days >= ?1), 0)
          FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id",
         [MASTERED_DAYS],
         |r| {
             s.total = r.get(0)?;
             s.new_words = r.get(1)?;
             s.learning = r.get(2)?;
-            s.mastered = r.get(3)?;
+            s.young = r.get(3)?;
+            s.mastered = r.get(4)?;
             Ok(())
         },
     )?;
@@ -439,13 +457,14 @@ pub fn save_review(
     conn.execute_batch("BEGIN")?;
     let res = (|| {
         conn.execute(
-            "INSERT INTO review_state
-                (word_id, due_at, reps, lapses, stability, difficulty, interval_days, last_review)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
+                interval_days, last_review, phase, step)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(word_id) DO UPDATE SET
                 due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
                 stability = excluded.stability, difficulty = excluded.difficulty,
-                interval_days = excluded.interval_days, last_review = excluded.last_review",
+                interval_days = excluded.interval_days, last_review = excluded.last_review,
+                phase = excluded.phase, step = excluded.step",
             params![
                 word_id,
                 due_at,
@@ -454,7 +473,9 @@ pub fn save_review(
                 state.stability,
                 state.difficulty,
                 state.interval_days,
-                state.last_review
+                state.last_review,
+                state.phase as i64,
+                state.step
             ],
         )?;
         conn.execute(
@@ -518,9 +539,9 @@ pub fn import_entries(
             if let Some(r) = &e.review {
                 let st = r.to_state();
                 conn.execute(
-                    "INSERT INTO review_state
-                        (word_id, due_at, reps, lapses, stability, difficulty, interval_days, last_review)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO review_state (word_id, due_at, reps, lapses, stability, difficulty,
+                        interval_days, last_review, phase, step)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         id,
                         r.due_at,
@@ -529,7 +550,9 @@ pub fn import_entries(
                         st.stability,
                         st.difficulty,
                         st.interval_days,
-                        st.last_review
+                        st.last_review,
+                        st.phase as i64,
+                        st.step
                     ],
                 )?;
                 result.with_progress += 1;
@@ -561,6 +584,8 @@ mod tests {
 
     fn state(interval_days: i64) -> SrsState {
         SrsState {
+            phase: Phase::infer(interval_days, 0),
+            step: 0,
             reps: 1,
             lapses: 0,
             stability: interval_days.max(1) as f64,
@@ -603,8 +628,12 @@ mod tests {
         assert_eq!(seen.last_review, 2000000 - 20 * 86400);
         assert_eq!(get("seen").due_at, Some(2000000));
 
+        assert_eq!(seen.phase, Phase::Review);
+
         let logged = get("logged").srs.unwrap();
         assert_eq!((logged.stability, logged.difficulty, logged.last_review), (1.0, 10.0, 899400));
+        // 间隔 0、没忘过：当作还在学习步骤里
+        assert_eq!((logged.phase, logged.step), (Phase::Learning, 0));
         assert_eq!(get("fresh").srs, None);
         // ease 列已去掉
         assert!(c.prepare("SELECT ease FROM review_state").is_err());
@@ -827,7 +856,8 @@ mod tests {
         save_review(&c, 3, &state(0), now + 600, 1, now - 60).unwrap();
 
         let s = stats(&c, now, off).unwrap();
-        assert_eq!((s.total, s.new_words, s.learning, s.mastered), (4, 1, 2, 1));
+        // c 选了重来，还在学习步骤里；b 已进入复习
+        assert_eq!((s.total, s.new_words, s.learning, s.young, s.mastered), (4, 1, 1, 1, 1));
         assert_eq!((s.today_reviews, s.today_again, s.today_new), (2, 1, 1));
         assert_eq!((s.total_reviews, s.streak), (4, 3));
         assert_eq!(s.history.len(), 30);
@@ -880,6 +910,7 @@ mod tests {
         assert_eq!(cat.due_at, Some(777));
         let st = cat.srs.unwrap();
         assert_eq!((st.interval_days, st.stability, st.difficulty, st.last_review), (8, 8.5, 4.0, 100));
+        assert_eq!(st.phase, Phase::Review);
         let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
         assert_eq!((dog.created_at, dog.srs), (1000, None));
         let apple = list_words(&c).unwrap().into_iter().find(|w| w.word == "Apple").unwrap();

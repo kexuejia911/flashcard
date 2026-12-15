@@ -33,16 +33,16 @@
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
 - `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
-- `src/App.tsx`：顶部「单词 / 复习」标签切换
+- `src/App.tsx`：顶栏和「复习 / 单词 / 统计」标签切换（启动默认进复习页）；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索
 - `src/Review.tsx`：复习界面、快捷键、例句高亮
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 - `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）和每日新词上限设置
 
-## 数据模型（schema 版本 4）
+## 数据模型（schema 版本 5）
 
 - `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at, meaning, example, example_zh)`
-- `review_state(word_id PK, due_at, reps, lapses, interval_days, stability, difficulty, last_review)`：没有行就是新词。v4 从 SM-2 迁移过来（`ease` 列已删除，换算见 `srs::from_sm2`）
+- `review_state(word_id PK, due_at, reps, lapses, interval_days, stability, difficulty, last_review, phase, step)`：没有行就是新词。v4 从 SM-2 迁移过来（`ease` 列已删除，换算见 `srs::from_sm2`）；v5 加 `phase`（1 学习中 / 2 复习 / 3 重新学习）和 `step`，旧数据按 `srs::Phase::infer` 推断
 - `review_log(id, word_id, rating 1-4, reviewed_at)`
 - 删除单词时，在同一个事务里一并删除 `review_state` 和 `review_log`
 - 改表结构时在 `db::migrate` 里按 `PRAGMA user_version` 加一个新版本迁移，**不要破坏已有用户数据**，并补一条"从旧版本迁移"的单测
@@ -62,7 +62,7 @@
 ## 导入导出要点
 
 - 文件路径由前端的系统对话框拿到，传给 Rust 命令；格式按扩展名判断（`.json` 备份，其余按表格）
-- JSON 备份格式：`{ app: "flashcard", version: 2, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview } | null }] }`；也接受直接是单词数组，以及 1 版备份（review 里是 `ease`，导入时换算）。不含 `review_log` 和 mp3
+- JSON 备份格式：`{ app: "flashcard", version: 2, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null }] }`；也接受直接是单词数组，以及 1 版备份（review 里是 `ease`，导入时换算）。不含 `review_log` 和 mp3
 - CSV 导出：UTF-8 带 BOM、CRLF、中文表头。导入：有能认出"单词"列的表头就按表头认列，否则第 1 列单词、第 2 列释义；Tab 分隔自动识别；不是 UTF-8 就按 GBK 解
 - `db::import_entries` 整批一个事务，`INSERT OR IGNORE` 跳过已有单词（不覆盖），文件内重复只保留第一个
 - 导入后由前端逐个调用 `complete_word` 补全，连续失败 3 次就当作没联网，停下来
@@ -70,16 +70,19 @@
 ## 复习调度要点
 
 - 自己实现的 FSRS-5（没用 crate，公式就几十行），默认 19 个参数，目标保持率 90%，所以间隔 ≈ 稳定性 S（天）
-- 新词：S 取初始值，困难 1 天、良好 3 天、简单 16 天
+- 阶段 `phase`（与 py-fsrs 一致）：学习中（学习步骤 1 分钟、10 分钟）→ 复习（按天）→ 选重来进入重新学习（重学步骤 10 分钟）→ 回到复习。困难在第一步取前两步平均；简单直接毕业
+- 文档里不要写死天数，间隔都由当前 S 现算。**界面上不显示"多久后再出现"**（用户决定：评分按钮只有文字和快捷键），`srs::previews` 只在单测里用
 - 隔天及以上的复习用标准公式（依赖距上次复习的实际天数 `last_review`），同一天内的再次复习用短期公式
-- 重来：10 分钟后再出现，`interval_days` 记 0；S 按遗忘公式缩小、D 变大；复习过的词才计入 `lapses`。`reps` 是累计复习次数
-- 保证四个按钮的间隔严格递增（困难 < 良好 < 简单，至少差 1 天），间隔上限 100 年
-- 预览间隔依赖当前时间，所以 `srs::previews` / `schedule` 都要传 `now`
+- 只有复习阶段选重来才计入 `lapses`；`reps` 是累计复习次数；学习 / 重学中 `interval_days` 为 0
+- 前端：评分后如果新的到期时间还在今天（学习 / 重学步骤里），放回本轮队尾
+- 保证四个按钮的间隔严格递增（困难 < 良好 < 简单），间隔上限 100 年
+- 没做间隔随机抖动（fuzz）：预览和实际调度是分开算的，要做得用确定性的种子
+- 调度依赖当前时间（距上次复习多久），所以 `srs::schedule` 要传 `now`
 - 旧 SM-2 进度换算：S = 原间隔（至少 1 天），D 由 ease 线性换算（2.5 ≈ 新词选良好的难度 5.28，越低越难）
 - 队列由前端传入 `until`（本地时间今天结束的时刻），这样今天内到期的词当天都能复习
 - 队列顺序：已到期的词按到期时间排在前面，然后是新词（按添加顺序）；"重来"的词放回队尾
 - 每日新词上限：前端存在 localStorage `review.newLimit`（默认 20），随 `review_queue` 传入 `newLimit` 和今天开始时刻 `since`；放出的新词数 = 上限 − 今天第一次复习的单词数（`db::new_learned_since`，按 `review_log` 里每个词最早的复习时间算）。没有单独的设置表
-- 统计 `db::stats`：前端传本地时区偏移 `utcOffset`（秒），Rust 侧按本地日期分天。"已掌握"= `interval_days >= 21`（`MASTERED_DAYS`）；连续天数今天没复习时从昨天往前数
+- 统计 `db::stats`：前端传本地时区偏移 `utcOffset`（秒），Rust 侧按本地日期分天。单词分 没学过 / 学习中（phase ≠ 2）/ 巩固中 / 已掌握（复习阶段且 `interval_days >= 21`，`MASTERED_DAYS`）；连续天数今天没复习时从昨天往前数
 
 ## 待做（大致顺序）
 

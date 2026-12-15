@@ -5,11 +5,11 @@
 //! - 导入 CSV / TXT：有表头就按表头认列；没表头时第 1 列是单词、第 2 列是中文释义
 
 use crate::db::Word;
-use crate::srs::{self, SrsState};
+use crate::srs::{self, Phase, SrsState};
 use serde::{Deserialize, Serialize};
 
 pub const BACKUP_APP: &str = "flashcard";
-/// 2：复习进度改为 FSRS（stability / difficulty / lastReview）；仍能导入 1 版（ease）的备份
+/// 2：复习进度改为 FSRS（stability / difficulty / lastReview / phase / step）；仍能导入 1 版（ease）的备份
 pub const BACKUP_VERSION: u32 = 2;
 
 /// 导入 / 导出的一条单词
@@ -40,6 +40,11 @@ pub struct ReviewBackup {
     pub difficulty: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_review: Option<i64>,
+    /// 学习阶段 1/2/3；没有时按间隔和遗忘次数推断
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<i64>,
     /// 1 版备份（SM-2）才有
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ease: Option<f64>,
@@ -51,6 +56,10 @@ impl ReviewBackup {
         let interval_days = self.interval_days.max(0);
         let (s0, d0) = srs::from_sm2(self.ease.unwrap_or(2.5), interval_days);
         SrsState {
+            phase: self
+                .phase
+                .map_or(Phase::infer(interval_days, self.lapses), Phase::from_i64),
+            step: self.step.unwrap_or(0).max(0),
             reps: self.reps.max(0),
             lapses: self.lapses.max(0),
             stability: self.stability.filter(|s| *s > 0.0).unwrap_or(s0),
@@ -89,6 +98,8 @@ impl From<&Word> for Entry {
                     stability: Some(s.stability),
                     difficulty: Some(s.difficulty),
                     last_review: Some(s.last_review),
+                    phase: Some(s.phase as i64),
+                    step: Some(s.step),
                     ease: None,
                 }),
                 _ => None,
@@ -271,6 +282,8 @@ mod tests {
             created_at: 100,
             due_at: reviewed.then_some(5000),
             srs: reviewed.then_some(SrsState {
+                phase: Phase::Review,
+                step: 0,
                 reps: 2,
                 lapses: 1,
                 stability: 5.5,
@@ -301,6 +314,7 @@ mod tests {
         assert_eq!((st.reps, st.interval_days, st.stability), (2, 10, 10.0));
         assert_eq!(st.last_review, 3000000 - 10 * srs::DAY);
         assert!((st.difficulty - 5.28).abs() < 0.01);
+        assert_eq!(st.phase, Phase::Review);
     }
 
     #[test]

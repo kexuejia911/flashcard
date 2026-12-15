@@ -13,8 +13,11 @@
     "windows": [
       {
         "title": "Flashcard",
-        "width": 800,
-        "height": 600
+        "width": 960,
+        "height": 760,
+        "minWidth": 640,
+        "minHeight": 520,
+        "center": true
       }
     ],
     "security": {

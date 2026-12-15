@@ -21,7 +21,12 @@ export interface Word {
   srs: SrsState | null;
 }
 
+export type Phase = "learning" | "review" | "relearning";
+
 export interface SrsState {
+  /** 学习中（新词的学习步骤）/ 复习 / 重新学习（忘了之后的步骤） */
+  phase: Phase;
+  step: number;
   reps: number;
   lapses: number;
   /** 稳定性（天）：记忆保持率降到 90% 所需天数 */
@@ -30,12 +35,6 @@ export interface SrsState {
   difficulty: number;
   intervalDays: number;
   lastReview: number;
-}
-
-export interface ReviewItem {
-  word: Word;
-  /** 重来 / 困难 / 良好 / 简单 各自多久后再出现（秒） */
-  previews: [number, number, number, number];
 }
 
 export const listWords = () => invoke<Word[]>("list_words");
@@ -70,7 +69,7 @@ export function setNewLimit(n: number) {
 }
 
 export const reviewQueue = () =>
-  invoke<ReviewItem[]>("review_queue", {
+  invoke<Word[]>("review_queue", {
     since: startOfToday(),
     until: endOfToday(),
     newLimit: getNewLimit(),
@@ -80,6 +79,7 @@ export interface Stats {
   total: number;
   newWords: number;
   learning: number;
+  young: number;
   mastered: number;
   todayReviews: number;
   todayAgain: number;
@@ -96,7 +96,7 @@ export const reviewStats = () =>
   invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60 });
 
 export const reviewWord = (id: number, rating: 1 | 2 | 3 | 4) =>
-  invoke<ReviewItem>("review_word", { id, rating });
+  invoke<Word>("review_word", { id, rating });
 
 /** 把秒数格式化成"10分钟 / 3天 / 2.5个月 / 1.2年" */
 export function formatDuration(secs: number): string {
@@ -114,7 +114,9 @@ const trim = (n: number) => (Math.round(n * 10) / 10).toString();
 
 /** 单词列表里显示的复习状态 */
 export function formatDue(w: Word): string {
-  if (w.dueAt === null) return "新词";
+  if (w.dueAt === null || w.srs === null) return "新词";
+  if (w.srs.phase === "learning") return "学习中";
+  if (w.srs.phase === "relearning") return "重新学习";
   if (w.dueAt <= endOfToday()) return "今天复习";
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);

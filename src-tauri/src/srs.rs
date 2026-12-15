@@ -4,15 +4,23 @@
 //! - 稳定性 S（天）：记忆保持率从 100% 掉到 90% 需要的天数
 //! - 难度 D（1–10）：越难，S 每次涨得越慢
 //!
-//! 目标保持率 90%，所以下次间隔 ≈ S 天。「重来」后 10 分钟内再出现（当次复习里再练一遍）。
-//! 同一天内的再次复习用 FSRS-5 的短期公式。公式见
+//! 目标保持率 90%，所以毕业后的间隔 ≈ S 天，每次都按当前 S、D 和实际间隔现算，没有固定天数。
+//!
+//! 和 py-fsrs / Anki 一样分阶段：
+//! - 学习中：新词先走学习步骤（1 分钟、10 分钟），当天反复几遍，走完才"毕业"按天安排；选「简单」直接毕业
+//! - 复习：按 S 算间隔（天）。选「重来」算一次遗忘，进入重新学习
+//! - 重新学习：走重学步骤（10 分钟），走完再回到复习
+//!
+//! 同一天内的再次复习用 FSRS-5 的短期公式更新 S。公式见
 //! <https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm>。
 
 use serde::Serialize;
 
 pub const DAY: i64 = 86_400;
-/// 选「重来」后多久再出现
-pub const RELEARN_SECS: i64 = 10 * 60;
+/// 新词的学习步骤（秒）
+pub const LEARNING_STEPS: [i64; 2] = [60, 10 * 60];
+/// 遗忘后的重学步骤（秒）
+pub const RELEARNING_STEPS: [i64; 1] = [10 * 60];
 const MAX_INTERVAL_DAYS: i64 = 36_500;
 
 /// FSRS-5 默认参数
@@ -26,9 +34,42 @@ const FACTOR: f64 = 19.0 / 81.0;
 /// 目标保持率
 const RETENTION: f64 = 0.9;
 
+/// 学习阶段（存数据库时用数字 1/2/3）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Learning = 1,
+    Review = 2,
+    Relearning = 3,
+}
+
+impl Phase {
+    pub fn from_i64(n: i64) -> Phase {
+        match n {
+            1 => Phase::Learning,
+            3 => Phase::Relearning,
+            _ => Phase::Review,
+        }
+    }
+
+    /// 旧数据没有阶段时的推断：有间隔的是复习；间隔为 0（刚选过重来）的，忘过的算重学，否则算学习
+    pub fn infer(interval_days: i64, lapses: i64) -> Phase {
+        if interval_days > 0 {
+            Phase::Review
+        } else if lapses > 0 {
+            Phase::Relearning
+        } else {
+            Phase::Learning
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SrsState {
+    pub phase: Phase,
+    /// 学习 / 重学步骤走到第几步（从 0 开始）
+    pub step: i64,
     /// 累计复习次数
     pub reps: i64,
     /// 遗忘（复习过后又选重来）次数
@@ -37,13 +78,13 @@ pub struct SrsState {
     pub stability: f64,
     /// 难度 1–10
     pub difficulty: f64,
-    /// 本次安排的间隔（天），0 表示刚选了重来
+    /// 本次安排的间隔（天），学习 / 重学中为 0
     pub interval_days: i64,
     /// 上次复习时间，Unix 秒
     pub last_review: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd)]
 pub enum Rating {
     Again = 1,
     Hard = 2,
@@ -111,12 +152,6 @@ fn interval_for(s: f64) -> i64 {
     (days.round() as i64).clamp(1, MAX_INTERVAL_DAYS)
 }
 
-impl PartialOrd for Rating {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        (*self as u8).partial_cmp(&(*other as u8))
-    }
-}
-
 /// 某个评分之后的 (稳定性, 难度)
 fn memory_after(prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64) {
     let Some(p) = prev else {
@@ -137,8 +172,8 @@ fn memory_after(prev: Option<&SrsState>, rating: Rating, now: i64) -> (f64, f64)
     (s.max(0.01), d)
 }
 
-/// 三档"答对"各自的间隔（天），保证 困难 < 良好 < 简单
-fn intervals(prev: Option<&SrsState>, now: i64) -> [i64; 3] {
+/// 复习阶段三档"答对"各自的间隔（天），保证 困难 < 良好 < 简单
+fn review_intervals(prev: Option<&SrsState>, now: i64) -> [i64; 3] {
     let i = |r| interval_for(memory_after(prev, r, now).0);
     let hard = i(Rating::Hard);
     let good = i(Rating::Good).max(hard + 1);
@@ -146,30 +181,75 @@ fn intervals(prev: Option<&SrsState>, now: i64) -> [i64; 3] {
     [hard, good, easy].map(|d| d.min(MAX_INTERVAL_DAYS))
 }
 
+/// 在学习 / 重学步骤里的下一步：Some((步骤, 秒)) 继续走步骤，None 表示毕业
+fn step_next(steps: &[i64], step: usize, rating: Rating) -> Option<(usize, i64)> {
+    let step = step.min(steps.len() - 1);
+    match rating {
+        Rating::Again => Some((0, steps[0])),
+        Rating::Hard => {
+            // 与 py-fsrs 一致：第一步时取 第一步与第二步的平均（只有一步时取 1.5 倍），否则重复当前步
+            let secs = match (step, steps.len()) {
+                (0, 1) => steps[0] * 3 / 2,
+                (0, _) => (steps[0] + steps[1]) / 2,
+                _ => steps[step],
+            };
+            Some((step, secs))
+        }
+        Rating::Good if step + 1 < steps.len() => Some((step + 1, steps[step + 1])),
+        _ => None,
+    }
+}
+
 /// 根据评分算出新状态，以及距现在多少秒后到期。
 pub fn schedule(prev: Option<&SrsState>, rating: Rating, now: i64) -> (SrsState, i64) {
     let (stability, difficulty) = memory_after(prev, rating, now);
-    let interval_days = match rating {
-        Rating::Again => 0,
-        r => intervals(prev, now)[r as usize - 2],
+    let phase = prev.map_or(Phase::Learning, |p| p.phase);
+    let step = prev.map_or(0, |p| p.step.max(0) as usize);
+
+    let (phase, step, interval_days, due_in) = match phase {
+        Phase::Review => match rating {
+            Rating::Again => (Phase::Relearning, 0, 0, RELEARNING_STEPS[0]),
+            r => {
+                let days = review_intervals(prev, now)[r as usize - 2];
+                (Phase::Review, 0, days, days * DAY)
+            }
+        },
+        Phase::Learning | Phase::Relearning => {
+            let steps: &[i64] = if phase == Phase::Learning {
+                &LEARNING_STEPS
+            } else {
+                &RELEARNING_STEPS
+            };
+            match step_next(steps, step, rating) {
+                Some((step, secs)) => (phase, step, 0, secs),
+                None => {
+                    // 毕业：按稳定性定间隔；选简单时至少比选良好毕业多 1 天
+                    let mut days = interval_for(stability);
+                    if rating == Rating::Easy {
+                        let good = interval_for(memory_after(prev, Rating::Good, now).0);
+                        days = days.max(good + 1).min(MAX_INTERVAL_DAYS);
+                    }
+                    (Phase::Review, 0, days, days * DAY)
+                }
+            }
+        }
     };
+    let lapsed = prev.is_some_and(|p| p.phase == Phase::Review) && rating == Rating::Again;
     let next = SrsState {
+        phase,
+        step: step as i64,
         reps: prev.map_or(0, |p| p.reps) + 1,
-        lapses: prev.map_or(0, |p| p.lapses) + (prev.is_some() && rating == Rating::Again) as i64,
+        lapses: prev.map_or(0, |p| p.lapses) + lapsed as i64,
         stability,
         difficulty,
         interval_days,
         last_review: now,
     };
-    let due_in = if rating == Rating::Again {
-        RELEARN_SECS
-    } else {
-        interval_days * DAY
-    };
     (next, due_in)
 }
 
-/// 四个按钮各自"多久后再出现"（秒），用于按钮上的提示。
+/// 四个评分各自"多久后再出现"（秒）。界面上不显示（用户决定），只在单测里用来检查调度。
+#[cfg(test)]
 pub fn previews(prev: Option<&SrsState>, now: i64) -> [i64; 4] {
     Rating::ALL.map(|r| schedule(prev, r, now).1)
 }
@@ -187,9 +267,23 @@ mod tests {
     use super::*;
 
     const T0: i64 = 1_000_000_000;
+    const MIN: i64 = 60;
 
     fn days(n: i64) -> i64 {
         n * DAY
+    }
+
+    fn review(stability: f64, difficulty: f64) -> SrsState {
+        SrsState {
+            phase: Phase::Review,
+            step: 0,
+            reps: 3,
+            lapses: 0,
+            stability,
+            difficulty,
+            interval_days: stability.round() as i64,
+            last_review: T0,
+        }
     }
 
     #[test]
@@ -207,60 +301,81 @@ mod tests {
     }
 
     #[test]
-    fn new_word_uses_initial_stability() {
-        // 默认参数：困难 1.18 天、良好 3.17 天、简单 15.7 天
-        assert_eq!(previews(None, T0), [RELEARN_SECS, days(1), days(3), days(16)]);
-        let (s, _) = schedule(None, Rating::Good, T0);
-        assert_eq!((s.reps, s.lapses, s.interval_days, s.last_review), (1, 0, 3, T0));
-        assert!((s.difficulty - 5.28).abs() < 0.01, "{}", s.difficulty);
+    fn new_word_goes_through_learning_steps() {
+        let p = previews(None, T0);
+        // 重来 1 分钟、困难 5.5 分钟、良好 10 分钟（进入第 2 步），简单直接毕业（按初始稳定性算）
+        assert_eq!(&p[..3], &[MIN, 330, 10 * MIN]);
+        assert_eq!(p[3], days(interval_for(W[3])));
+
+        let (s1, due) = schedule(None, Rating::Good, T0);
+        assert_eq!((s1.phase, s1.step, s1.interval_days, due), (Phase::Learning, 1, 0, 10 * MIN));
+        assert!((s1.difficulty - 5.28).abs() < 0.01, "{}", s1.difficulty);
+
+        // 10 分钟后再选良好：毕业，间隔由短期公式更新后的稳定性决定
+        let (s2, due) = schedule(Some(&s1), Rating::Good, T0 + 10 * MIN);
+        assert_eq!(s2.phase, Phase::Review);
+        assert!(s2.stability > s1.stability);
+        assert_eq!(due, days(interval_for(s2.stability)));
+        assert_eq!((s2.reps, s2.lapses), (2, 0));
     }
 
     #[test]
-    fn good_on_time_grows_interval() {
+    fn learning_again_and_hard_stay_in_steps() {
         let (s1, _) = schedule(None, Rating::Good, T0);
-        let (s2, _) = schedule(Some(&s1), Rating::Good, T0 + days(3));
-        assert!(s2.interval_days >= 8 && s2.interval_days <= 14, "{}", s2.interval_days);
-        let (s3, _) = schedule(Some(&s2), Rating::Good, T0 + days(3 + s2.interval_days));
-        assert!(s3.interval_days > s2.interval_days * 2, "{} -> {}", s2.interval_days, s3.interval_days);
-        assert_eq!(s3.reps, 3);
+        let p = previews(Some(&s1), T0 + 10 * MIN);
+        assert_eq!(&p[..2], &[MIN, 10 * MIN]);
+        let (s2, due) = schedule(Some(&s1), Rating::Again, T0 + 10 * MIN);
+        assert_eq!((s2.phase, s2.step, due, s2.lapses), (Phase::Learning, 0, MIN, 0));
     }
 
     #[test]
-    fn again_shrinks_stability_and_counts_lapse() {
-        let (s1, _) = schedule(None, Rating::Good, T0);
-        let (s2, _) = schedule(Some(&s1), Rating::Good, T0 + days(3));
-        let (n, due) = schedule(Some(&s2), Rating::Again, T0 + days(15));
-        assert_eq!((due, n.interval_days, n.lapses), (RELEARN_SECS, 0, 1));
-        assert!(n.stability < s2.stability);
-        assert!(n.difficulty > s2.difficulty);
-        // 新词第一次就选重来不算遗忘
-        assert_eq!(schedule(None, Rating::Again, T0).0.lapses, 0);
+    fn review_grows_with_stability() {
+        let s = review(3.0, 5.28);
+        let (s2, due) = schedule(Some(&s), Rating::Good, T0 + days(3));
+        assert_eq!(s2.phase, Phase::Review);
+        assert!(s2.stability > 8.0 && s2.stability < 14.0, "{}", s2.stability);
+        assert_eq!(due, days(s2.interval_days));
+        // 迟复习但答对，稳定性涨得更多
+        let (late, _) = schedule(Some(&s), Rating::Good, T0 + days(9));
+        assert!(late.stability > s2.stability);
     }
 
     #[test]
-    fn same_day_review_after_again_gives_short_intervals() {
-        let (s1, _) = schedule(None, Rating::Again, T0);
-        let p = previews(Some(&s1), T0 + RELEARN_SECS);
-        assert_eq!(p, [RELEARN_SECS, days(1), days(2), days(3)]);
+    fn review_again_relearns_then_returns() {
+        let s = review(20.0, 5.0);
+        let (r, due) = schedule(Some(&s), Rating::Again, T0 + days(25));
+        assert_eq!((r.phase, r.step, r.interval_days, r.lapses, due), (Phase::Relearning, 0, 0, 1, 10 * MIN));
+        assert!(r.stability < s.stability && r.difficulty > s.difficulty);
+        // 重学：重来 10 分钟、困难 15 分钟，良好就回到复习
+        let p = previews(Some(&r), T0 + days(25) + 10 * MIN);
+        assert_eq!(&p[..2], &[10 * MIN, 15 * MIN]);
+        let (back, _) = schedule(Some(&r), Rating::Good, T0 + days(25) + 10 * MIN);
+        assert_eq!((back.phase, back.lapses), (Phase::Review, 1));
+        assert!(back.interval_days >= 1 && back.interval_days < s.interval_days);
     }
 
     #[test]
     fn harder_words_grow_slower() {
-        let easy_word = SrsState { reps: 3, lapses: 0, stability: 10.0, difficulty: 2.0, interval_days: 10, last_review: T0 };
-        let hard_word = SrsState { difficulty: 9.0, ..easy_word };
         let now = T0 + days(10);
-        assert!(schedule(Some(&easy_word), Rating::Good, now).0.stability > schedule(Some(&hard_word), Rating::Good, now).0.stability);
+        let easy = schedule(Some(&review(10.0, 2.0)), Rating::Good, now).0;
+        let hard = schedule(Some(&review(10.0, 9.0)), Rating::Good, now).0;
+        assert!(easy.stability > hard.stability);
     }
 
     #[test]
     fn buttons_are_strictly_increasing() {
-        for d in [1.0, 5.0, 10.0] {
-            for s in [0.1, 1.0, 3.0, 30.0, 300.0] {
-                for late in [0, 1, 5, 100] {
-                    let st = SrsState { reps: 2, lapses: 0, stability: s, difficulty: d, interval_days: 1, last_review: T0 };
-                    let p = previews(Some(&st), T0 + days(late));
-                    assert!(p[0] < p[1] && p[1] < p[2] && p[2] < p[3], "{p:?} d={d} s={s} late={late}");
+        let mut states = vec![None];
+        for phase in [Phase::Learning, Phase::Review, Phase::Relearning] {
+            for step in [0, 1] {
+                for (s, d) in [(0.1, 1.0), (1.0, 5.0), (3.0, 10.0), (30.0, 5.0), (300.0, 1.0)] {
+                    states.push(Some(SrsState { phase, step, ..review(s, d) }));
                 }
+            }
+        }
+        for st in &states {
+            for late in [0, MIN * 10, days(1), days(5), days(100)] {
+                let p = previews(st.as_ref(), T0 + late);
+                assert!(p[0] < p[1] && p[1] < p[2] && p[2] < p[3], "{p:?} {st:?} late={late}");
             }
         }
     }
@@ -272,8 +387,15 @@ mod tests {
             s = schedule(Some(&s), Rating::Again, T0 + days(i)).0;
         }
         assert!(s.difficulty <= 10.0 && s.stability > 0.0);
-        let big = SrsState { reps: 10, lapses: 0, stability: 30_000.0, difficulty: 1.0, interval_days: 30_000, last_review: T0 };
+        let big = review(30_000.0, 1.0);
         assert_eq!(schedule(Some(&big), Rating::Easy, T0 + days(30_000)).0.interval_days, MAX_INTERVAL_DAYS);
+    }
+
+    #[test]
+    fn infer_phase_for_old_data() {
+        assert_eq!(Phase::infer(5, 0), Phase::Review);
+        assert_eq!(Phase::infer(0, 2), Phase::Relearning);
+        assert_eq!(Phase::infer(0, 0), Phase::Learning);
     }
 
     #[test]

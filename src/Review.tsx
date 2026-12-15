@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ReviewItem,
+  Word,
+  endOfToday,
   Stats,
-  formatDuration,
   getNewLimit,
   playWord,
   reviewQueue,
@@ -23,7 +23,7 @@ const BUTTONS: { rating: Rating; label: string; className: string }[] = [
 const AUTO_PLAY_KEY = "review.autoPlay";
 
 export default function Review({ onChanged }: { onChanged: () => void }) {
-  const [queue, setQueue] = useState<ReviewItem[] | null>(null);
+  const [queue, setQueue] = useState<Word[] | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [doneCount, setDoneCount] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -48,9 +48,9 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   // 每出现一张卡（包括因"重来"再次出现的同一个词）自动读一遍
   const [turn, setTurn] = useState(0);
   useEffect(() => {
-    if (current && autoPlay) playWord(current.word);
+    if (current && autoPlay) playWord(current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.word.id, turn]);
+  }, [current?.id, turn]);
 
   const rate = useCallback(
     async (rating: Rating) => {
@@ -58,13 +58,14 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       setBusy(true);
       setError(null);
       try {
-        const updated = await reviewWord(current.word.id, rating);
+        const updated = await reviewWord(current.id, rating);
+        // 今天之内又到期的词（学习 / 重学步骤里的）放回队尾，这一轮里再练
+        const again = updated.dueAt !== null && updated.dueAt <= endOfToday();
         setQueue((q) => {
           const rest = (q ?? []).slice(1);
-          // 选"重来"的词放到队尾，这次复习里再练一遍
-          return rating === 1 ? [...rest, updated] : rest;
+          return again ? [...rest, updated] : rest;
         });
-        if (rating !== 1) setDoneCount((n) => n + 1);
+        if (!again) setDoneCount((n) => n + 1);
         setRevealed(false);
         setTurn((t) => t + 1);
         onChanged();
@@ -87,9 +88,9 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     } else if (["1", "2", "3", "4"].includes(e.key)) {
       rate(Number(e.key) as Rating);
     } else if (e.key === "r" || e.key === "R") {
-      playWord(current.word);
-    } else if ((e.key === "e" || e.key === "E") && revealed && current.word.example) {
-      speak(current.word.example);
+      playWord(current);
+    } else if ((e.key === "e" || e.key === "E") && revealed && current.example) {
+      speak(current.example);
     }
   };
   useEffect(() => {
@@ -118,20 +119,21 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
             <p>今天的复习完成了，共复习 {doneCount} 个单词。</p>
           </>
         )}
-        {waiting > 0 ? (
+        {stats && stats.total === 0 && <p>还没有单词。去「单词」页添加一些，或者批量导入吧。</p>}
+        {stats && stats.total > 0 && doneCount === 0 && <p>今天没有要复习的单词了。</p>}
+        {waiting > 0 && (
           <p className="hint">
             今天的新词名额（{getNewLimit()} 个）已经用完，还有 {waiting} 个新词明天再学。
             <br />
             想多学一些，可以在「统计」页调高每日新词上限。
           </p>
-        ) : (
-          doneCount === 0 && stats && <p>现在没有要复习的单词。去「单词」页添加一些吧。</p>
         )}
+        {stats && stats.forecast[1] > 0 && <p className="hint">明天有 {stats.forecast[1]} 个单词要复习。</p>}
       </div>
     );
   }
 
-  const w = current.word;
+  const w = current;
   return (
     <div className="review">
       <div className="review-bar">
@@ -146,7 +148,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 
       <div className="card">
         <div className="card-status">
-          {w.srs === null ? "新词" : `已复习 ${w.srs.reps} 次${w.srs.lapses ? ` · 忘记 ${w.srs.lapses} 次` : ""}`}
+          <CardStatus w={w} />
         </div>
         <div className="card-word">{w.word}</div>
         <button className="play big-play" title="重听（R）" onClick={() => playWord(w)}>
@@ -185,25 +187,41 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
         )}
       </div>
 
-      {revealed && (
-        <div className="ratings">
-          {BUTTONS.map((b, i) => (
-            <button
-              key={b.rating}
-              className={`rate ${b.className}`}
-              disabled={busy}
-              onClick={() => rate(b.rating)}
-            >
-              <span className="rate-label">{b.label}</span>
-              <span className="rate-next">{formatDuration(current.previews[i])}</span>
-              <kbd>{b.rating}</kbd>
-            </button>
-          ))}
-        </div>
-      )}
+      {/* 翻面前也占着位置（隐藏），翻面时卡片不会跳动 */}
+      <div className={revealed ? "ratings" : "ratings hidden"} aria-hidden={!revealed}>
+        {BUTTONS.map((b) => (
+          <button
+            key={b.rating}
+            className={`rate ${b.className}`}
+            disabled={busy || !revealed}
+            tabIndex={revealed ? 0 : -1}
+            onClick={() => rate(b.rating)}
+          >
+            <span className="rate-label">{b.label}</span>
+            <kbd>{b.rating}</kbd>
+          </button>
+        ))}
+      </div>
 
       {error && <p className="msg error">{error}</p>}
     </div>
+  );
+}
+
+const PHASE_LABEL = {
+  learning: "学习中",
+  review: "复习",
+  relearning: "重新学习",
+};
+
+function CardStatus({ w }: { w: Word }) {
+  if (w.srs === null) return <span className="phase new">新词</span>;
+  const s = w.srs;
+  return (
+    <>
+      <span className={`phase ${s.phase}`}>{PHASE_LABEL[s.phase]}</span>
+      已复习 {s.reps} 次{s.lapses ? ` · 忘记 ${s.lapses} 次` : ""}
+    </>
   );
 }
 
@@ -215,9 +233,5 @@ function Highlight({ text, word }: { text: string; word: string }) {
   if (stem.length < 2) return <>{text}</>;
   const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const parts = text.split(new RegExp(`(\\b${escaped}[a-z]*)`, "gi"));
-  return (
-    <>
-      {parts.map((p, i) => (i % 2 === 1 ? <b key={i}>{p}</b> : p))}
-    </>
-  );
+  return <>{parts.map((p, i) => (i % 2 === 1 ? <b key={i}>{p}</b> : p))}</>;
 }

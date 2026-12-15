@@ -6,7 +6,6 @@ mod transfer;
 
 use db::Word;
 use rusqlite::Connection;
-use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Manager, State, ipc::Response};
@@ -158,20 +157,6 @@ fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// 复习队列里的一项：单词 + 四个评分按钮各自"多久后再出现"（秒）。
-#[derive(Serialize)]
-struct ReviewItem {
-    word: Word,
-    previews: [i64; 4],
-}
-
-impl From<Word> for ReviewItem {
-    fn from(word: Word) -> Self {
-        let previews = srs::previews(word.srs.as_ref(), db::now_secs());
-        ReviewItem { word, previews }
-    }
-}
-
 /// 取待复习队列。`until` 由前端传入（通常是本地时间今天结束的时刻），
 /// 这样今天内到期的词今天都能复习到。
 #[tauri::command]
@@ -180,10 +165,8 @@ fn review_queue(
     since: i64,
     until: i64,
     new_limit: Option<i64>,
-) -> Result<Vec<ReviewItem>, String> {
-    let words =
-        db::review_queue(&*state.conn()?, since, until, new_limit).map_err(|e| e.to_string())?;
-    Ok(words.into_iter().map(ReviewItem::from).collect())
+) -> Result<Vec<Word>, String> {
+    db::review_queue(&*state.conn()?, since, until, new_limit).map_err(|e| e.to_string())
 }
 
 /// 复习统计。`utc_offset` 是本地时区相对 UTC 的秒数，用来按本地日期分天。
@@ -194,7 +177,7 @@ fn review_stats(state: State<'_, AppState>, utc_offset: i64) -> Result<db::Stats
 
 /// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
 #[tauri::command]
-fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<ReviewItem, String> {
+fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Word, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
     let conn = state.conn()?;
     let w = db::get_word(&conn, id)
@@ -203,10 +186,9 @@ fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<Review
     let now = db::now_secs();
     let (next, due_in) = srs::schedule(w.srs.as_ref(), r, now);
     db::save_review(&conn, id, &next, now + due_in, rating, now).map_err(|e| e.to_string())?;
-    let updated = db::get_word(&conn, id)
+    db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "单词不存在".to_string())?;
-    Ok(updated.into())
+        .ok_or_else(|| "单词不存在".to_string())
 }
 
 fn is_ext(path: &str, ext: &str) -> bool {
