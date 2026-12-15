@@ -37,6 +37,8 @@ function App() {
   const [tab, setTab] = useState<Tab>("review");
   const [dueCount, setDueCount] = useState<number | null>(null);
   const [lang, setLangState] = useState<Lang>(getLang);
+  // 复习开始了没有：开始后切到别的页再回来还在复习中，不用重新点开始
+  const [reviewing, setReviewing] = useState(false);
 
   function changeLang(next: Lang) {
     setLang(next);
@@ -81,7 +83,14 @@ function App() {
       {/* 换语言时用 key 让页面整个重建，模块里按语言算好的文案也跟着变 */}
       <main key={lang} className={`page page-${tab}`}>
         {tab === "words" && <WordList onChanged={refreshCount} />}
-        {tab === "review" && <Review onChanged={refreshCount} />}
+        {tab === "review" && (
+          <Review
+            onChanged={refreshCount}
+            started={reviewing}
+            onStart={() => setReviewing(true)}
+            onEnd={() => setReviewing(false)}
+          />
+        )}
         {tab === "books" && (
           <BooksPage
             onChanged={refreshCount}
@@ -90,8 +99,9 @@ function App() {
               setTab("words");
             }}
             onReview={(book) => {
-              // 从单词本开始复习：把复习范围设成这个单词本再切到复习页
+              // 从单词本开始复习：把复习范围设成这个单词本，直接开始
               setReviewScope(book);
+              setReviewing(true);
               setTab("review");
             }}
           />

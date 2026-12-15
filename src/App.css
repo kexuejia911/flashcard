@@ -1503,3 +1503,54 @@ button.star.on {
 .book-options li.muted {
   cursor: default;
 }
+
+/* ---------- 复习开始页 ---------- */
+
+.review-start {
+  margin-top: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.review-start .scope-picker {
+  margin-bottom: 18px;
+}
+
+.start-title {
+  margin: 0;
+  color: #6b7280;
+}
+
+.start-count {
+  font-size: 18px;
+  color: #6b7280;
+}
+
+.start-count b {
+  font-size: 56px;
+  line-height: 1.1;
+  color: #1f2328;
+  margin-right: 4px;
+}
+
+.review-start .hint {
+  margin: 0 0 14px;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+.start-btn {
+  font-size: 17px;
+  padding: 10px 36px;
+}
+
+.scope-label {
+  font-size: 13px;
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: #eef1fe;
+  color: #3f58d6;
+}

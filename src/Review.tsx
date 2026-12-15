@@ -54,7 +54,21 @@ const normalize = (s: string) =>
     .replace(/[‘’]/g, "'")
     .replace(/\s+/g, " ");
 
-export default function Review({ onChanged }: { onChanged: () => void }) {
+/**
+ * 复习页。没开始时是开始页：选单词本、看今天要复习几张，点「开始复习」/「继续复习」进入；
+ * 开始后不能换单词本，要换先「结束」回到开始页。开没开始由 App 记着，切到别的页再回来还在复习中
+ */
+export default function Review({
+  onChanged,
+  started,
+  onStart,
+  onEnd,
+}: {
+  onChanged: () => void;
+  started: boolean;
+  onStart: () => void;
+  onEnd: () => void;
+}) {
   const [queue, setQueue] = useState<QueueItem[] | null>(null);
   const [revealed, setRevealed] = useState(false);
   // 拼写卡：输入的内容，检查后的结果（null 表示还没检查）
@@ -67,7 +81,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   const [history, setHistory] = useState<Rated[]>([]);
   const [meaningLang, setMeaningLang] = useMeaningLang();
 
-  // 复习范围（按单词本）。单词本列表只在打开复习页时取一次
+  // 复习范围（按单词本），只在开始页能选。单词本列表只在打开复习页时取一次
   const [scope, setScope] = useState<BookScope>(getReviewScope);
   const [books, setBooks] = useState<Book[]>([]);
 
@@ -78,6 +92,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
 
   useEffect(() => {
     load();
+    reviewStats().then(setStats, () => {});
     listBooks().then((all) => {
       setBooks(all);
       // 选的单词本已经删了：退回全部
@@ -110,7 +125,8 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
         <option value="all">{t("全部单词", "all words")}</option>
         {books.map((b) => (
           <option key={b.id} value={b.id}>
-            {b.name}（{b.words}）
+            {b.name}
+            {b.due > 0 ? t(`（今天 ${b.due} 张）`, ` (${b.due} due)`) : t("（今天没有）", " (none due)")}
           </option>
         ))}
         <option value={NO_BOOK}>{t("不在单词本里的单词", "words not in any list")}</option>
@@ -118,9 +134,35 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     </label>
   );
 
-  const current = queue?.[0] ?? null;
+  const scopeName =
+    scope === null
+      ? t("全部单词", "All words")
+      : scope === NO_BOOK
+        ? t("不在单词本里的单词", "Words not in any list")
+        : (books.find((b) => b.id === scope)?.name ?? "");
 
-  // 队列空了再取一次统计，用来说明"新卡名额用完了"
+  /** 开始 / 继续复习 */
+  function start() {
+    setHistory([]);
+    setDoneCount(0);
+    nextTurn();
+    onStart();
+  }
+
+  /** 结束本次复习，回到开始页（已经评过分的都存好了）；重新取一次队列和统计 */
+  function end() {
+    setHistory([]);
+    nextTurn();
+    onEnd();
+    load();
+    reviewStats().then(setStats, () => {});
+    onChanged();
+  }
+
+  // 只有开始了才出卡
+  const current = started ? (queue?.[0] ?? null) : null;
+
+  // 统计：开始页用来判断「开始」还是「继续」；队列空了再取一次，用来说明"新卡名额用完了"
   const [stats, setStats] = useState<Stats | null>(null);
   const empty = queue !== null && queue.length === 0;
   useEffect(() => {
@@ -259,6 +301,15 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   handler.current = (e: KeyboardEvent) => {
     if (e.repeat) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    // 开始页：空格 / 回车开始（焦点在下拉框、按钮上时交给它们自己）
+    if (!started) {
+      const onControl = e.target instanceof HTMLSelectElement || e.target instanceof HTMLButtonElement;
+      if ((e.key === " " || e.key === "Enter") && !onControl && queue && queue.length > 0) {
+        e.preventDefault();
+        start();
+      }
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
       e.preventDefault();
       undo();
@@ -295,39 +346,76 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     return <p className="empty">{error ?? t("加载中…", "Loading…")}</p>;
   }
 
-  if (!current && scope !== null) {
-    // 「水果」今天没有要复习的了 / 不在单词本里的单词今天没有要复习的了
-    const scopeBook = books.find((b) => b.id === scope)?.name ?? "";
-    const zhScope = scope === NO_BOOK ? "不在单词本里的单词" : `「${scopeBook}」`;
-    const enScope = scope === NO_BOOK ? "Words outside word lists" : `"${scopeBook}"`;
-    // 只复习某个单词本时，统计是全部单词的，不显示名额等提示
+  // 开始页
+  if (!started && queue.length > 0) {
+    const newCards = queue.filter((x) => !cardOf(x.word, x.card)).length;
+    const continuing = (stats?.todayReviews ?? 0) > 0;
     return (
-      <div className="review-done">
-        {doneCount > 0 && <div className="big">🎉</div>}
-        <p>
-          {doneCount > 0
-            ? t(
-                `${zhScope}今天的复习完成了，共复习 ${doneCount} 张卡片。`,
-                `${enScope} done for today! You reviewed ${plural(doneCount, "card")}.`,
-              )
-            : t(`${zhScope}今天没有要复习的了。`, `Nothing left to review today in ${enScope.toLowerCase()}.`)}
-        </p>
-        <div className="done-actions">
-          {scopePicker}
-          <button className="ghost" onClick={() => chooseScope(null)}>
-            {t("复习全部单词", "Review all words")}
-          </button>
-          {history.length > 0 && (
-            <button className="ghost" disabled={busy} onClick={undo}>
-              {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
-            </button>
-          )}
+      <div className="review-start">
+        {scopePicker}
+        <p className="start-title">{t("今天要复习", "Due today")}</p>
+        <div className="start-count">
+          <b>{queue.length}</b> {t("张", queue.length === 1 ? "card" : "cards")}
         </div>
+        <p className="hint">
+          {t(
+            `${newCards} 张新卡 · ${queue.length - newCards} 张复习`,
+            `${plural(newCards, "new card")} · ${queue.length - newCards} to review`,
+          )}
+        </p>
+        <button className="start-btn" onClick={start} autoFocus>
+          {continuing ? t("继续复习", "Continue") : t("开始复习", "Start")} <kbd>{t("空格", "Space")}</kbd>
+        </button>
       </div>
     );
   }
 
   if (!current) {
+    // 开始页上没有要复习的：可以换单词本；复习中做完了：只能返回开始页
+    const scopeText =
+      scope === null ? "" : scope === NO_BOOK ? t("不在单词本里的单词", "Words outside word lists") : `「${scopeName}」`;
+    const actions = (
+      <div className="done-actions">
+        {started ? (
+          <button className="ghost" onClick={end}>
+            {t("返回", "Back")}
+          </button>
+        ) : (
+          <>
+            {scopePicker}
+            {scope !== null && (
+              <button className="ghost" onClick={() => chooseScope(null)}>
+                {t("复习全部单词", "Review all words")}
+              </button>
+            )}
+          </>
+        )}
+        {history.length > 0 && (
+          <button className="ghost" disabled={busy} onClick={undo}>
+            {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
+          </button>
+        )}
+      </div>
+    );
+
+    if (scope !== null) {
+      // 只复习某个单词本时，统计是全部单词的，不显示名额等提示
+      return (
+        <div className="review-done">
+          {doneCount > 0 && <div className="big">🎉</div>}
+          <p>
+            {doneCount > 0
+              ? t(
+                  `${scopeText}今天的复习完成了，共复习 ${doneCount} 张卡片。`,
+                  `${scopeText} done for today! You reviewed ${plural(doneCount, "card")}.`,
+                )
+              : t(`${scopeText}今天没有要复习的了。`, `Nothing left to review today in ${scopeText}.`)}
+          </p>
+          {actions}
+        </div>
+      );
+    }
+
     const waiting = stats?.newWords ?? 0;
     return (
       <div className="review-done">
@@ -382,14 +470,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
             )}
           </p>
         )}
-        <div className="done-actions">
-          {scopePicker}
-          {history.length > 0 && (
-            <button className="ghost" disabled={busy} onClick={undo}>
-              {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
-            </button>
-          )}
-        </div>
+        {actions}
       </div>
     );
   }
@@ -412,12 +493,20 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     <div className="review">
       <div className="review-bar">
         <span className="review-progress">
-          {scopePicker}
+          {/* 复习中只显示在复习哪个单词本，不能换 */}
+          {scope !== null && <span className="scope-label">{scopeName}</span>}
           <span>
             {t("剩余", "Left")} <b>{queue.length}</b> · {t("已完成", "Done")} <b>{doneCount}</b>
           </span>
         </span>
         <div className="review-tools">
+          <button
+            className="ghost small"
+            title={t("结束这次复习，回到开始页（已经复习的都保存了）", "End this session and go back (progress is saved)")}
+            onClick={end}
+          >
+            {t("结束", "End")}
+          </button>
           <button
             className="ghost small"
             disabled={history.length === 0 || busy}
