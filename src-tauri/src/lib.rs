@@ -1,7 +1,9 @@
 mod audio;
 mod db;
+mod srs;
 
 use db::Word;
+use serde::Serialize;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -85,6 +87,45 @@ fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// 复习队列里的一项：单词 + 四个评分按钮各自"多久后再出现"（秒）。
+#[derive(Serialize)]
+struct ReviewItem {
+    word: Word,
+    previews: [i64; 4],
+}
+
+impl From<Word> for ReviewItem {
+    fn from(word: Word) -> Self {
+        let previews = srs::previews(word.srs.as_ref());
+        ReviewItem { word, previews }
+    }
+}
+
+/// 取待复习队列。`until` 由前端传入（通常是本地时间今天结束的时刻），
+/// 这样今天内到期的词今天都能复习到。
+#[tauri::command]
+fn review_queue(state: State<'_, AppState>, until: i64) -> Result<Vec<ReviewItem>, String> {
+    let words = db::review_queue(&*state.conn()?, until).map_err(|e| e.to_string())?;
+    Ok(words.into_iter().map(ReviewItem::from).collect())
+}
+
+/// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
+#[tauri::command]
+fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<ReviewItem, String> {
+    let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
+    let conn = state.conn()?;
+    let w = db::get_word(&conn, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "单词不存在".to_string())?;
+    let (next, due_in) = srs::schedule(w.srs.as_ref(), r);
+    let now = db::now_secs();
+    db::save_review(&conn, id, &next, now + due_in, rating, now).map_err(|e| e.to_string())?;
+    let updated = db::get_word(&conn, id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "单词不存在".to_string())?;
+    Ok(updated.into())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -107,7 +148,9 @@ pub fn run() {
             add_word,
             fetch_audio,
             get_audio,
-            delete_word
+            delete_word,
+            review_queue,
+            review_word
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

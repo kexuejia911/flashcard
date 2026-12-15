@@ -1,166 +1,36 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { Word, addWord, deleteWord, fetchAudio, listWords, playWord } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { reviewQueue } from "./api";
+import Review from "./Review";
+import WordList from "./WordList";
 import "./App.css";
 
-const POS_OPTIONS = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "pron.", "phr."];
+type Tab = "words" | "review";
 
 function App() {
-  const [words, setWords] = useState<Word[]>([]);
-  const [word, setWord] = useState("");
-  const [pos, setPos] = useState("");
-  const [note, setNote] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-  const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [fetchingId, setFetchingId] = useState<number | null>(null);
-  const wordInput = useRef<HTMLInputElement>(null);
+  const [tab, setTab] = useState<Tab>("words");
+  const [dueCount, setDueCount] = useState<number | null>(null);
 
-  useEffect(() => {
-    listWords()
-      .then(setWords)
-      .catch((e) => setMessage({ text: String(e), error: true }));
+  const refreshCount = useCallback(() => {
+    reviewQueue()
+      .then((q) => setDueCount(q.length))
+      .catch(() => setDueCount(null));
   }, []);
 
-  async function onAdd(e: FormEvent) {
-    e.preventDefault();
-    if (!word.trim() || adding) return;
-    setAdding(true);
-    setMessage(null);
-    try {
-      const w = await addWord(word, pos, note);
-      setWords((ws) => [w, ...ws]);
-      setWord("");
-      setPos("");
-      setNote("");
-      setMessage({
-        text: w.audioFile
-          ? `已添加「${w.word}」，并下载了真人发音`
-          : `已添加「${w.word}」，没取到真人发音，将使用系统语音`,
-      });
-      wordInput.current?.focus();
-    } catch (err) {
-      setMessage({ text: String(err), error: true });
-    } finally {
-      setAdding(false);
-    }
-  }
-
-  async function onDelete(id: number) {
-    if (confirmId !== id) {
-      setConfirmId(id);
-      return;
-    }
-    try {
-      await deleteWord(id);
-      setWords((ws) => ws.filter((w) => w.id !== id));
-    } catch (err) {
-      setMessage({ text: String(err), error: true });
-    } finally {
-      setConfirmId(null);
-    }
-  }
-
-  async function onFetchAudio(w: Word) {
-    setFetchingId(w.id);
-    try {
-      const updated = await fetchAudio(w.id);
-      setWords((ws) => ws.map((x) => (x.id === w.id ? updated : x)));
-      setMessage(
-        updated.audioFile
-          ? { text: `已下载「${w.word}」的真人发音` }
-          : { text: `词典里没有「${w.word}」的真人发音`, error: true },
-      );
-    } catch (err) {
-      setMessage({ text: String(err), error: true });
-    } finally {
-      setFetchingId(null);
-    }
-  }
+  useEffect(refreshCount, [refreshCount, tab]);
 
   return (
     <main className="app">
-      <header>
-        <h1>我的单词</h1>
-        <span className="count">{words.length} 个</span>
-      </header>
-
-      <form className="add-form" onSubmit={onAdd}>
-        <input
-          ref={wordInput}
-          className="word-input"
-          value={word}
-          onChange={(e) => setWord(e.target.value)}
-          placeholder="英文单词"
-          autoFocus
-          spellCheck={false}
-        />
-        <input
-          className="pos-input"
-          value={pos}
-          onChange={(e) => setPos(e.target.value)}
-          placeholder="词性"
-          list="pos-options"
-        />
-        <datalist id="pos-options">
-          {POS_OPTIONS.map((p) => (
-            <option key={p} value={p} />
-          ))}
-        </datalist>
-        <input
-          className="note-input"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="备注（释义、例句…）"
-        />
-        <button type="submit" disabled={!word.trim() || adding}>
-          {adding ? "添加中…" : "添加"}
+      <nav className="tabs">
+        <button className={tab === "words" ? "tab active" : "tab"} onClick={() => setTab("words")}>
+          单词
         </button>
-      </form>
+        <button className={tab === "review" ? "tab active" : "tab"} onClick={() => setTab("review")}>
+          复习
+          {dueCount !== null && dueCount > 0 && <span className="badge">{dueCount}</span>}
+        </button>
+      </nav>
 
-      {message && <p className={message.error ? "msg error" : "msg"}>{message.text}</p>}
-
-      {words.length === 0 ? (
-        <p className="empty">还没有单词，在上面添加一个吧。</p>
-      ) : (
-        <ul className="word-list">
-          {words.map((w) => (
-            <li key={w.id} onMouseLeave={() => confirmId === w.id && setConfirmId(null)}>
-              <button
-                className="play"
-                title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
-                onClick={() => playWord(w)}
-              >
-                🔊
-              </button>
-              <div className="info">
-                <div className="line">
-                  <span className="word">{w.word}</span>
-                  {w.pos && <span className="pos">{w.pos}</span>}
-                  <span className={w.audioFile ? "tag real" : "tag tts"}>
-                    {w.audioFile ? "真人" : "系统语音"}
-                  </span>
-                </div>
-                {w.note && <div className="note">{w.note}</div>}
-              </div>
-              {!w.audioFile && (
-                <button
-                  className="ghost"
-                  disabled={fetchingId === w.id}
-                  onClick={() => onFetchAudio(w)}
-                >
-                  {fetchingId === w.id ? "获取中…" : "获取真人发音"}
-                </button>
-              )}
-              <button
-                className={confirmId === w.id ? "danger confirm" : "danger"}
-                onClick={() => onDelete(w.id)}
-              >
-                {confirmId === w.id ? "确认删除" : "删除"}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {tab === "words" ? <WordList onChanged={refreshCount} /> : <Review onChanged={refreshCount} />}
     </main>
   );
 }

@@ -1,5 +1,6 @@
-//! 单词数据的 SQLite 存储。所有函数只依赖 `&Connection`，方便用内存数据库做单测。
+//! 单词与复习数据的 SQLite 存储。所有函数只依赖 `&Connection`，方便用内存数据库做单测。
 
+use crate::srs::SrsState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +18,10 @@ pub struct Word {
     pub audio_file: Option<String>,
     /// 创建时间，Unix 秒
     pub created_at: i64,
+    /// 下次复习时间，Unix 秒；None 表示还没复习过的新词
+    pub due_at: Option<i64>,
+    /// 复习调度状态；None 表示新词
+    pub srs: Option<SrsState>,
 }
 
 /// 打开数据库后调用：按 `PRAGMA user_version` 逐步迁移表结构。
@@ -35,17 +40,52 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 1;",
         )?;
     }
+    if version < 2 {
+        conn.execute_batch(
+            "CREATE TABLE review_state (
+                word_id        INTEGER PRIMARY KEY REFERENCES words(id),
+                due_at         INTEGER NOT NULL,
+                reps           INTEGER NOT NULL,
+                lapses         INTEGER NOT NULL,
+                ease           REAL    NOT NULL,
+                interval_days  INTEGER NOT NULL
+            );
+            CREATE INDEX idx_review_state_due ON review_state(due_at);
+            CREATE TABLE review_log (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                word_id      INTEGER NOT NULL,
+                rating       INTEGER NOT NULL,
+                reviewed_at  INTEGER NOT NULL
+            );
+            CREATE INDEX idx_review_log_word ON review_log(word_id);
+            PRAGMA user_version = 2;",
+        )?;
+    }
     Ok(())
 }
 
-fn now_secs() -> i64 {
+pub fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
 
+const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
+        rs.due_at, rs.reps, rs.lapses, rs.ease, rs.interval_days
+    FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
+
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
+    let due_at: Option<i64> = r.get(6)?;
+    let srs = match due_at {
+        Some(_) => Some(SrsState {
+            reps: r.get(7)?,
+            lapses: r.get(8)?,
+            ease: r.get(9)?,
+            interval_days: r.get(10)?,
+        }),
+        None => None,
+    };
     Ok(Word {
         id: r.get(0)?,
         word: r.get(1)?,
@@ -53,27 +93,23 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         note: r.get(3)?,
         audio_file: r.get(4)?,
         created_at: r.get(5)?,
+        due_at,
+        srs,
     })
 }
-
-const COLUMNS: &str = "id, word, pos, note, audio_file, created_at";
 
 /// 最新添加的排在前面。
 pub fn list_words(conn: &Connection) -> rusqlite::Result<Vec<Word>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM words ORDER BY created_at DESC, id DESC"
+        "{SELECT_WORD} ORDER BY w.created_at DESC, w.id DESC"
     ))?;
     let rows = stmt.query_map([], row_to_word)?;
     rows.collect()
 }
 
 pub fn get_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
-    conn.query_row(
-        &format!("SELECT {COLUMNS} FROM words WHERE id = ?1"),
-        [id],
-        row_to_word,
-    )
-    .optional()
+    conn.query_row(&format!("{SELECT_WORD} WHERE w.id = ?1"), [id], row_to_word)
+        .optional()
 }
 
 #[derive(Debug, PartialEq)]
@@ -126,13 +162,69 @@ pub fn set_audio_file(conn: &Connection, id: i64, file: Option<&str>) -> rusqlit
     Ok(())
 }
 
-/// 删除单词，返回被删除的记录（调用方据此删掉对应的音频文件）。
+/// 删除单词及其复习记录，返回被删除的单词（调用方据此删掉对应的音频文件）。
 pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
     let w = get_word(conn, id)?;
     if w.is_some() {
-        conn.execute("DELETE FROM words WHERE id = ?1", [id])?;
+        conn.execute_batch("BEGIN")?;
+        let res = (|| {
+            conn.execute("DELETE FROM review_log WHERE word_id = ?1", [id])?;
+            conn.execute("DELETE FROM review_state WHERE word_id = ?1", [id])?;
+            conn.execute("DELETE FROM words WHERE id = ?1", [id])
+        })();
+        match res {
+            Ok(_) => conn.execute_batch("COMMIT")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e);
+            }
+        }
     }
     Ok(w)
+}
+
+/// 待复习队列：到期时间 ≤ `until` 的词（最早到期的在前），然后是从没复习过的新词（先加的在前）。
+pub fn review_queue(conn: &Connection, until: i64) -> rusqlite::Result<Vec<Word>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_WORD}
+         WHERE rs.due_at IS NULL OR rs.due_at <= ?1
+         ORDER BY rs.due_at IS NULL, rs.due_at, w.created_at, w.id"
+    ))?;
+    let rows = stmt.query_map([until], row_to_word)?;
+    rows.collect()
+}
+
+/// 保存一次复习：更新调度状态并记一条日志。
+pub fn save_review(
+    conn: &Connection,
+    word_id: i64,
+    state: &SrsState,
+    due_at: i64,
+    rating: u8,
+    now: i64,
+) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        conn.execute(
+            "INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(word_id) DO UPDATE SET
+                due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses,
+                ease = excluded.ease, interval_days = excluded.interval_days",
+            params![word_id, due_at, state.reps, state.lapses, state.ease, state.interval_days],
+        )?;
+        conn.execute(
+            "INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (?1, ?2, ?3)",
+            params![word_id, rating, now],
+        )
+    })();
+    match res {
+        Ok(_) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -145,12 +237,34 @@ mod tests {
         c
     }
 
+    fn state(interval_days: i64) -> SrsState {
+        SrsState { reps: 1, lapses: 0, ease: 2.5, interval_days }
+    }
+
     #[test]
     fn migrate_is_idempotent() {
         let c = mem();
         migrate(&c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 1);
+        assert_eq!(v, 2);
+    }
+
+    #[test]
+    fn migrates_from_v1_keeping_words() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE words (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word TEXT NOT NULL UNIQUE COLLATE NOCASE, pos TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '', audio_file TEXT, created_at INTEGER NOT NULL);
+             INSERT INTO words (word, created_at) VALUES ('old', 1);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        migrate(&c).unwrap();
+        let ws = list_words(&c).unwrap();
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0].word, "old");
+        assert_eq!(ws[0].srs, None);
     }
 
     #[test]
@@ -160,13 +274,18 @@ mod tests {
         assert_eq!(a.word, "apple");
         assert_eq!(a.pos, "n.");
         assert_eq!(a.audio_file, None);
+        assert_eq!(a.due_at, None);
         add_word(&c, "run", "", "").unwrap();
         assert_eq!(list_words(&c).unwrap().len(), 2);
 
+        save_review(&c, a.id, &state(2), 100, 3, 50).unwrap();
         let deleted = delete_word(&c, a.id).unwrap().unwrap();
         assert_eq!(deleted.word, "apple");
         assert_eq!(list_words(&c).unwrap().len(), 1);
         assert_eq!(delete_word(&c, a.id).unwrap(), None);
+        let logs: i64 = c.query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0)).unwrap();
+        let states: i64 = c.query_row("SELECT COUNT(*) FROM review_state", [], |r| r.get(0)).unwrap();
+        assert_eq!((logs, states), (0, 0));
     }
 
     #[test]
@@ -185,5 +304,34 @@ mod tests {
         assert_eq!(get_word(&c, w.id).unwrap().unwrap().audio_file.as_deref(), Some("1.mp3"));
         set_audio_file(&c, w.id, None).unwrap();
         assert_eq!(get_word(&c, w.id).unwrap().unwrap().audio_file, None);
+    }
+
+    #[test]
+    fn save_review_upserts_and_logs() {
+        let c = mem();
+        let w = add_word(&c, "hello", "", "").unwrap();
+        save_review(&c, w.id, &state(2), 1000, 3, 10).unwrap();
+        save_review(&c, w.id, &state(5), 2000, 3, 20).unwrap();
+        let got = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!(got.due_at, Some(2000));
+        assert_eq!(got.srs, Some(state(5)));
+        let logs: i64 = c.query_row("SELECT COUNT(*) FROM review_log", [], |r| r.get(0)).unwrap();
+        assert_eq!(logs, 2);
+    }
+
+    #[test]
+    fn queue_has_due_first_then_new() {
+        let c = mem();
+        add_word(&c, "new1", "", "").unwrap();
+        let later = add_word(&c, "later", "", "").unwrap();
+        let due_b = add_word(&c, "dueB", "", "").unwrap();
+        let due_a = add_word(&c, "dueA", "", "").unwrap();
+        save_review(&c, later.id, &state(9), 900, 3, 0).unwrap();
+        save_review(&c, due_b.id, &state(1), 200, 3, 0).unwrap();
+        save_review(&c, due_a.id, &state(1), 100, 3, 0).unwrap();
+
+        let q: Vec<String> = review_queue(&c, 500).unwrap().into_iter().map(|w| w.word).collect();
+        assert_eq!(q, vec!["dueA", "dueB", "new1"]);
+        assert_eq!(review_queue(&c, 1000).unwrap().len(), 4);
     }
 }

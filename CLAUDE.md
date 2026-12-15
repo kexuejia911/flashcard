@@ -39,26 +39,36 @@
   - 没有真人发音时，前端用 `speechSynthesis` 调 Windows 自带英文语音（David / Zira / Mark）朗读
   - 列表里可点「获取真人发音」重试
   - 注：dictionaryapi.dev 的音频链接已失效（403/404），不要再用
+- **复习**：显示单词（可自动发音）→ 翻面看词性/备注 → "重来 / 困难 / 良好 / 简单"评分
+  - 快捷键：空格/回车 翻面，1–4 评分，R 重听
+  - 队列 = 到期时间 ≤ 本地今天结束 的词（最早到期在前）+ 所有新词；"重来"的词放回队尾当次再练
+  - 调度：简化版 SM-2（`srs.rs`），以天为单位；新词 困难1天/良好2天/简单4天；重来 10 分钟后再出现
+  - 单词页显示"新词 / 今天复习 / N天后复习"，复习标签上有待复习数徽标
 
 待做（按大致顺序）：
-1. 复习：显示单词 → 翻面看词性/备注 → 按"重来 / 困难 / 良好 / 简单"评分
-2. 间隔重复调度：先用 SM-2，之后可换 FSRS；调度逻辑写成纯函数，方便单测
-3. 编辑单词、搜索
-4. 导入导出：CSV / JSON，用于备份和批量建卡
+1. 编辑单词、搜索
+2. 导入导出：CSV / JSON，用于备份和批量建卡
+3. 每日新词上限、复习统计
+4. 调度可考虑换 FSRS
 5. 图片（用户暂时不要，以后再说）
 
 ## 代码结构
 
-- `src-tauri/src/db.rs`：表结构迁移（`PRAGMA user_version`）与增删查，纯函数 + 内存库单测
+- `src-tauri/src/db.rs`：表结构迁移（`PRAGMA user_version`）与增删查、复习队列，纯函数 + 内存库单测
+- `src-tauri/src/srs.rs`：间隔重复调度纯函数 + 单测
 - `src-tauri/src/audio.rs`：下载真人发音
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / delete_word / fetch_audio / get_audio`
-- `src/api.ts`：前端调用封装 + 播放逻辑（mp3 字节经 `get_audio` 取回转 Blob 播放）
-- `src/App.tsx`：单词列表界面
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / delete_word / fetch_audio / get_audio / review_queue / review_word`
+- `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回转 Blob 播放）、时间格式化
+- `src/App.tsx`：顶部「单词 / 复习」标签切换
+- `src/WordList.tsx`：单词列表与添加删除
+- `src/Review.tsx`：复习界面
 
-## 数据模型
+## 数据模型（schema 版本 2）
 
-- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at)` —— 当前 schema 版本 1
-- 复习功能计划加：`review_state(word_id, due_at, interval, ease, reps, lapses)`、`review_log(id, word_id, rating, reviewed_at)`
+- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at)`
+- `review_state(word_id PK, due_at, reps, lapses, ease, interval_days)` —— 没有行 = 新词
+- `review_log(id, word_id, rating 1-4, reviewed_at)`
+- 删除单词时在事务里一并删 review_state / review_log
 
 改表结构时在 `db::migrate` 里加新版本迁移，不要直接破坏已有用户数据。
 
