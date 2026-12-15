@@ -1,114 +1,167 @@
 # Flashcard
 
-一个本地的**英文单词记忆卡片**桌面软件（Windows）。输入英文单词，从自带的离线词库查出音标、词性和释义，按间隔重复安排复习。数据都在本机，不需要账号。
+[简体中文](#简体中文) | [English](#english)
 
-## 功能
+---
 
-- **添加单词**：只填单词（备注可选），不用联网，马上带出音标、词性、中文释义和英文释义（离线词库 ECDICT）。词库里没有的词不能加，会列出拼写相近的词（输入 recieve 提示 receive），点一下就填进输入框
-- **释义中 / 英**：在「设置」页选显示哪种，复习时也能点「中 / EN」或按 L 切换。词库里没有英文释义的词仍显示中文；显示英文时不显示例句翻译
-- **例句**：自己写（英文和翻译），复习翻面时显示，例句里的这个词用荧光笔标出
-- **读音**：点喇叭按钮播放。第一次播放时下载真人发音（美音）存到本地，之后离线也能播；下载不到就用系统语音。「设置」里可以关掉真人发音
-- **编辑**：直接改单词、词性、释义、例句、备注，复习进度保留。改过词性或释义的标「已改」，可以「恢复词库释义」；改拼写会换成新词的释义
-- **单词本**：在「单词本」页新建、改名、删除（只删单词本，单词和进度留着），按新建先后排，显示单词数和今天要复习几张。每个单词本有自己的颜色，单词列表里的单词本标签也用这个颜色
-  - 点单词本名查看里面的单词；在单词本里直接加词（没有的单词会新建）；点「复习」只复习这个单词本
-  - 一个词可以在几个单词本里，编辑单词时搜索已有的单词本加入
-  - **预设单词本**：一键导入中考、高考、四级、六级、考研、雅思、托福、GRE 词汇和美国入籍考试词汇（点两次确认）。会建一个同名单词本，还没有的词按常用程度从高到低依次加入，新卡每天按上限放出，常用词先学；已有的词只加进单词本
-- **单词列表**：搜索（单词、释义、例句、备注、单词本名）；按状态（今天要复习 / 没学过 / 学习中 / 巩固中 / 已掌握 / 星标 / 顽固词 / 已暂停）和单词本筛选；按添加时间、到期时间或字母排序
-- **星标 / 暂停 / 顽固词**：点星形按钮加星标；「暂停」后不再出现在复习里（进度保留）；忘了 4 次及以上的词标为顽固词，复习时提示加备注或换例句
-- **重置进度 / 删除**：都要点两次确认。重置让这个词变回新卡，内容和历史统计不动；删除会删掉复习记录和自己写的内容，只留下载过的发音
-- **复习**：打开软件先到复习开始页，选复习哪个单词本，看今天要复习几张，点「开始复习」（今天复习过叫「继续复习」）或按空格。开始后不能换单词本，要换先点「结束」；切到别的页再回来还接着复习
-- **复习提醒**：窗口不在前台时，有要复习的卡就弹系统通知（每天一次，复习完又有卡到期再提醒一次；软件要开着）。可以选关窗口后留在托盘（单击图标打开，右键菜单退出），以及开机自动启动（默认关；留在托盘时开机不弹窗口，否则最小化）。再次打开软件会叫出已有的窗口，不会开两个
-- **统计**：今天复习数、新学数、记住率、连续天数，掌握进度，最近 30 天复习次数，未来 7 天要复习多少（鼠标移到柱子上看当天的数）
-- **设置**：界面语言（中 / 英）、释义语言、英文字体（Literata / Andika）、复习方式、打乱顺序、每日新卡上限、目标记住率（拖动滑块）、自动发音、真人发音、提醒和托盘、开机自启动、导入导出
+## 简体中文
 
-## 界面
+一款纯本地的 Windows **英文单词记忆卡片**桌面软件。输入单词即可通过内置离线词库自动补全音标、词性与中英文释义，并基于 FSRS 算法智能安排复习。数据完全存储在本地，无需注册账号。
 
-- 左边是导航栏：复习、单词、单词本、统计，设置在最下面。「复习」上的数字是今天还要复习几张
-- 卡片做成索引卡的样子：复习开始页是今天要复习的一摞卡，复习时一张卡一张卡地发，翻面时答案在下面展开，题目不动
-- 英文（单词、例句、英文释义）的字体可以在「设置」里选：**Literata**（默认，印刷体，字母和词典、原版书上印的一样）或 **Andika**（专门给初学读写的人设计，字大、字距宽，a 和 g 是手写的写法）。都不用斜体，大写 I、小写 l、数字 1 都分得清。图标来自 Lucide
-- 窗口放大时界面自动等比放大；窗口拉宽时单词列表分两栏
-- 深色模式：跟随 Windows 的深色 / 浅色设置
+### 核心功能
 
-## 快捷键
+- **离线词库查词**：添加单词只需输入英文（备注可选），无需联网即可获取音标、词性及中英文释义（基于 ECDICT）；未收录单词禁止添加，并给出拼写相近候选词。
+- **自定义编辑与例句**：支持修改词性、中英文释义（标记为「已编辑」，可一键「恢复默认释义」），并可自行编写英文例句与翻译（复习翻面时自动高亮目标词）。
+- **中英文释义切换**：可在「设置」中切换释义语言，复习时亦可点击「中 / EN」或按 `L` 键临时切换；使用英文释义时隐藏例句翻译，无英文释义时自动回退中文。
+- **真人发音与离线缓存**：首次播放时从有道在线接口下载美式真人发音并缓存至本地，后续支持离线播放；无网络或暂无真人发音时自动回退至系统语音，亦可在设置中关闭在线下载。
+- **单词本与内置词表**：支持创建、重命名、删除彩色单词本（删除仅移除分类，保留单词与进度），可按单个单词本定向复习；内置中考、高考、四级、六级、考研、雅思、托福、GRE 及美国入籍考试词表，支持按词频一键导入。
+- **灵活筛选与管理**：支持搜索单词、释义、例句、备注及单词本；按状态（今日待复习 / 未学习 / 学习中 / 巩固中 / 已掌握 / 星标 / 易忘词 / 已暂停）与单词本筛选；支持星标、暂停复习、重置进度与删除（均需二次确认，删除仅保留发音缓存）。
+- **学习统计与系统提醒**：提供今日复习、今日新学、今日记忆率、连续复习天数、学习进度分布、近 30 天复习记录及未来 7 天待复习预测；支持系统通知提醒、关闭窗口最小化到托盘、开机自启动及单实例唤起。
+- **阅读与界面体验**：索引卡视觉风格，浅色/深色模式跟随系统，支持中英双语界面、窗口放大自动等比缩放，以及 **Literata**（默认印刷体）与 **Andika**（易读无衬线体）两款英文字体（禁用斜体，清晰区分 `I`、`l`、`1`）。
 
-| 位置 | 按键 | 作用 |
+### 复习方式与调度
+
+在「设置」中可自由勾选以下复习方式（至少保留一种）：
+
+- **看词识义**（默认）：看单词、听发音，回忆释义
+- **看义想词**：看释义回忆对应英文单词
+- **看义拼写**：看释义拼写单词（不区分大小写）
+- **听音拼写**：听发音拼写单词（按 `R` 重播）
+
+拼写卡拼写正确时可评为「困难 / 良好 / 简单」，拼写错误自动记为「重来」。
+
+**调度机制（FSRS-5）**：
+
+- 每种复习方式对应一张独立卡片并分别排期；每个单词每日仅出一张卡片，默认开启「随机打乱复习顺序」。
+- 采用 [FSRS](https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm)（FSRS-5）算法，根据卡片记忆稳定性与难度动态计算间隔，无固定天数；可在「设置」中调整**目标记忆保持率**（70%–97%，默认 90%）。
+- **学习中 / 重新学习**：新卡及遗忘卡片需完成当日短间隔步骤（未到时间时显示倒计时，可点「提前复习」）；**巩固中 / 已掌握**：按天间隔复习并带有随机错峰抖动，所有已启用方式间隔均达到 21 天即视为「已掌握」。
+- **自动参数优化**：跨天复习满 400 次后，后台自动依据个人复习记录优化记忆参数，此后复习量每增长 20% 重新评估更新。
+- **每日新卡上限**：默认每日 20 张（每种复习方式各计一张），到期复习卡片不受上限限制。
+
+### 快捷键
+
+| 页面 | 按键 | 功能 |
 | --- | --- | --- |
-| 单词页 | Ctrl+F / Esc | 跳到搜索框 / 清空搜索、取消编辑 |
-| 编辑时 | Ctrl+回车 | 保存 |
-| 复习页 | 空格 / 回车 | 开始复习；翻面；拼写卡检查，拼错后继续 |
-| 复习页 | 1 / 2 / 3 / 4 | 重来 / 困难 / 良好 / 简单 |
-| 复习页 | R / E | 重听单词 / 朗读例句 |
-| 复习页 | M / S | 星标 / 暂停这个词 |
-| 复习页 | L | 释义切换中文 / 英文 |
-| 复习页 | Ctrl+Z | 撤销上一次评分或暂停（可连续撤销） |
+| 单词页 | `Ctrl+F` / `Esc` | 聚焦搜索框 / 清空搜索、取消编辑 |
+| 编辑单词 | `Ctrl+Enter` | 保存修改 |
+| 复习页 | `Space` / `Enter` | 开始复习、翻面、检查拼写、拼错后继续 |
+| 复习页 | `1` / `2` / `3` / `4` | 评分为 重来 / 困难 / 良好 / 简单 |
+| 复习页 | `R` / `E` | 播放发音 / 朗读例句 |
+| 复习页 | `M` / `S` | 添加或取消星标 / 暂停复习 |
+| 复习页 | `L` | 切换中英文释义 |
+| 复习页 | `Ctrl+Z` | 撤销上一步评分或暂停（可连续撤销） |
 
-## 复习方式
+### 导入导出与数据存储
 
-在「设置」页勾选，至少一种：
+在「设置」页底部进行数据迁移与备份：
 
-- **看英文想中文**（默认）：看单词、听发音，回想意思，翻面核对后打分
-- **看中文想英文**：看释义想单词
-- **看中文拼写**：看释义拼出单词
-- **听发音拼写**：只听发音拼出单词（R 重听）
+- **JSON 备份**：包含全部单词内容与复习进度，适合跨设备恢复（发音将在播放时重新下载）。
+- **CSV / TXT 表格**：支持 Excel 编辑，不含复习进度。无表头时默认第 1 列为单词、第 2 列为中文释义；有表头时自动识别中英文列名（单词/`word`、词性/`pos`、中文释义/`meaning`、英文释义/`definition`、英文例句/`example`、例句翻译/`exampleZh`、备注/`note`、单词本/`list`），兼容逗号/Tab 分隔及 UTF-8/GBK 编码。
+- 导入时自动跳过已存在及词库未收录单词（已存在单词仍会归入指定单词本），未填写释义自动补全词库默认释义。
+- **本地数据目录**：`%APPDATA%\com.kexuejia.flashcard\`，包含 `flashcard.db`（SQLite 数据库）与 `audio\`（发音缓存），复制该目录即可完整备份。
 
-拼写卡拼对了从「困难 / 良好 / 简单」里选，拼错了自动记为「重来」；不分大小写。
+### 数据来源与开源组件
 
-每种方式是一张单独的卡，各自记进度。同一个词一天只出一张卡：先学会第一种，之后才出其他方式的新卡；几张同一天到期只出最早的一张。「打乱顺序」（默认开）让今天的卡随机出。单词的状态只看选了的方式，每种都复习间隔达到 21 天才算"已掌握"。
+- **词库**：[ECDICT](https://github.com/skywind3000/ECDICT)（MIT 协议，许可文件见 `src-tauri/resources/ECDICT-LICENSE.txt`）
+- **考试词表**：中考至 GRE 来自 ECDICT 标签；美国入籍考试词汇整理自美国移民局（USCIS）公开词表（公有领域，见 `scripts/presets/uscis.txt`）
+- **真人发音**：首次播放时按需请求有道词典网页版发音接口（非官方接口，不可用时自动回退系统语音；软件及仓库不含任何有道数据）
+- **图标与字体**：[Lucide](https://lucide.dev)（ISC）、[Literata](https://github.com/googlefonts/literata) 与 [Andika](https://software.sil.org/andika/)（SIL OFL 1.1）
 
-## 复习是怎么安排的
+### 本地开发
 
-采用 [FSRS](https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm) 算法（FSRS-5 默认参数，Anki 也在用）：每张卡记着"记忆有多牢"和"有多难"，下次复习安排在你大约还有 **90%** 把握记得的时候（「设置」里可以改目标记住率，70%–97%），间隔按每张卡的状态现算，没有固定天数。评分只按自己记得怎么样选就行。
-
-- **学习中**：新卡当天要隔几分钟再考一次，答对了才"毕业"、开始按天安排；觉得简单就直接选「简单」。没到时间的卡先不出：有别的卡就先复习别的，没有就显示倒计时，到点自动出来，也可以点「不等了」
-- **巩固中 / 已掌握**：答对一次间隔变长一些，难的词涨得慢。间隔达到 21 天算"已掌握"
-- **重新学习**：复习时选「重来」，当天再练一次，之后间隔缩短，但不会从头开始
-- 按天安排的卡，今天到期的当天随时能复习
-- **按你自己的记忆调整**：隔天以上的复习满 400 次后，软件会在后台用你的复习记录自动调整记忆参数，让安排更贴合你记单词的快慢；之后复习每多 20% 再调一次。「设置」里能看到现在用的是默认参数还是调整过的
-- 按天的间隔会随机前后错开一点（间隔越长错开的天数越多），一批同时加的词不会总挤在同一天到期
-- **每日新卡上限**：默认每天 20 张（每种复习方式各算一张），可在「设置」修改；到期的旧卡不受限。一次导入很多词时，新卡按添加顺序每天放出一批
-
-## 导入导出
-
-在「设置」页最下面。
-
-- **JSON 备份**：全部内容和复习进度，换电脑时导入就能恢复（发音会在播放时重新下载）
-- **CSV 表格**：可以用 Excel 打开，不含复习进度。列是：单词、词性、中文释义、英文释义、英文例句、例句翻译、备注、单词本（几个单词本用分号隔开）
-- 导入支持 `.json` 和 `.csv` / `.txt`。表格可以只有一列单词，第 2 列可以写中文释义：
-
-  ```
-  apple,苹果
-  book
-  cat,猫
-  ```
-
-  也可以带表头按列名认（中英文都行：单词/word、词性/pos、中文释义/meaning、英文释义/definition、英文例句/example、例句翻译、备注/note、单词本/list），顺序随意。逗号或 Tab 分隔、UTF-8 或 GBK 编码都能认，Excel 另存的 CSV 可以直接导入
-- 已有的单词跳过不覆盖（只会加进文件里写的单词本）；词库里没有的单词也跳过，导入完列出来；没写释义的用词库的
-- 导入时可以填一个单词本名，整批加进去；没有的单词本会新建
-- 导入的新词同样受每日新卡上限控制
-
-## 数据存放
-
-都在 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db`（单词和复习记录，SQLite）和 `audio\`（下载过的发音）。整个文件夹复制走就是备份。
-
-## 数据来源
-
-- **音标、词性、释义**：开源词库 [ECDICT](https://github.com/skywind3000/ECDICT)（MIT 协议，Copyright (c) 2025 Linwei），随安装包装在程序目录。协议原文见 `src-tauri/resources/ECDICT-LICENSE.txt`
-- **考试词汇**：中考到 GRE 的词表来自 ECDICT 的考试标签；美国入籍考试词汇来自美国移民局（USCIS）公布的入籍考试英语阅读、书写词汇表（rev. 07/14，美国政府作品，公有领域），整理后的词表和来源见 `scripts/presets/uscis.txt`
-- **真人发音**：第一次播放时从有道词典网页版的发音接口下载。这不是官方 API，可能失效，失效时自动改用系统语音。软件和仓库里不带任何有道的内容
-- **例句**：只有你自己写的
-- **图标**：[Lucide](https://lucide.dev)（ISC 协议）
-- **字体**：[Literata](https://github.com/googlefonts/literata) 和 [Andika](https://software.sil.org/andika/)（都是 SIL Open Font License 1.1），通过 Fontsource 打包进软件
-
-## 开发
-
-需要 Node.js、pnpm、Rust（MSVC 工具链）、Visual Studio C++ 生成工具、WebView2（Windows 11 自带）、Python 3（只用标准库，生成离线词库用）。
+**技术栈**：Tauri 2（Rust）+ React + TypeScript + Vite + SQLite。  
+**环境依赖**：Node.js、pnpm、Rust（MSVC 工具链）、Visual Studio C++ 生成工具、WebView2（Windows 11 自带）、Python 3（仅标准库，用于生成词库）。
 
 ```powershell
-pnpm install                     # 安装依赖
-python scripts/build_ecdict.py   # 生成离线词库 src-tauri/resources/ecdict.db（第一次，或词库版本变了时）
-pnpm tauri dev                   # 开发模式运行
-pnpm tauri build                 # 打包 exe 和安装包（在 src-tauri/target/release/）
-cargo test --manifest-path src-tauri/Cargo.toml   # 单元测试
+pnpm install                                    # 安装前端依赖
+python scripts/build_ecdict.py                  # 生成离线词库 src-tauri/resources/ecdict.db
+pnpm tauri dev                                  # 启动开发模式
+pnpm tauri build                                # 本地打包（产物在 src-tauri/target/release/）
+cargo test --manifest-path src-tauri/Cargo.toml # 运行 Rust 单元测试
 ```
 
-技术栈：Tauri 2（Rust）+ React + TypeScript + Vite + SQLite。
+### 许可证
+
+本项目代码采用 [MIT License](LICENSE) 开源；内置词库、字体与图标等第三方资源分别遵循其各自许可证（见上方「数据来源与开源组件」）。
+
+---
+
+## English
+
+A local-first Windows desktop **English vocabulary flashcard** app. Enter any English word to auto-fill phonetics, parts of speech, and Chinese/English definitions from the bundled offline dictionary, and review on an adaptive FSRS schedule. All data stays on your device — no account required.
+
+### Features
+
+- **Offline Dictionary Lookup**: Add words with just the English term (optional note). Phonetics, parts of speech, and Chinese/English definitions are loaded instantly offline from ECDICT; unrecognized words are rejected with spelling suggestions.
+- **Custom Editing & Examples**: Customize parts of speech and definitions (marked as "Edited", with one-click restore to dictionary defaults), and write your own example sentences with translations (target words are highlighted during review).
+- **Bilingual Definitions**: Switch between Chinese and English definitions in Settings, or toggle on the fly with `中 / EN` or `L` during review. Chinese example translations hide in English mode, and missing English definitions automatically fall back to Chinese.
+- **Recorded Pronunciation & Caching**: On first playback, US pronunciation audio is fetched from Youdao's web endpoint and cached locally for offline playback, falling back to the system voice when unavailable. Online downloads can be disabled in Settings.
+- **Word Lists & Built-in Exam Packs**: Create, rename, and delete color-coded word lists (deleting a list preserves its words and progress) for focused review sessions. Includes one-click frequency-sorted imports for Zhongkao, Gaokao, CET-4, CET-6, Kaoyan, IELTS, TOEFL, GRE, and US Citizenship (USCIS) vocabulary.
+- **Filtering & Organization**: Search across words, definitions, examples, notes, and lists; filter by status (Due today / New / Learning / Young / Mastered / Starred / Leeches / Suspended) or word list; star, suspend, reset progress, or delete words (audio cache is preserved on deletion).
+- **Statistics & Reminders**: Track daily reviews, new cards, recall rate, streak, mastery distribution, 30-day review history, and a 7-day forecast. Supports system notifications, minimize-to-tray on close, launch at Windows startup, and single-instance window activation.
+- **Reading-Friendly UI**: Index-card aesthetic, automatic system light/dark mode, Chinese/English UI, automatic scaling on large windows, and a choice between **Literata** (classic book serif, default) and **Andika** (learner-friendly sans-serif) — no italics, with clear distinction between `I`, `l`, and `1`.
+
+### Review Methods & Scheduling
+
+Enable one or more review methods in Settings:
+
+- **English → meaning** (default): See the word, hear audio, and recall the definition
+- **Meaning → English**: Recall the English word from its definition
+- **Spell from meaning**: Type the English word from its definition (case-insensitive)
+- **Spell from audio**: Type the word from pronunciation alone (`R` to replay)
+
+On spelling cards, correct answers are rated **Hard / Good / Easy**, while incorrect answers are recorded as **Again**.
+
+**FSRS-5 Scheduling**:
+
+- Each review method is tracked as an independent card with its own schedule. At most one card per word appears per day, with **Shuffle review order** enabled by default.
+- Powered by [FSRS](https://github.com/open-spaced-repetition/fsrs4anki/wiki/The-Algorithm) (FSRS-5), dynamically computing intervals from each card's memory stability and difficulty without fixed schedules. **Target retention** is configurable in Settings (70%–97%, default 90%).
+- **Learning / Relearning**: New and forgotten cards go through same-day short steps (with a countdown timer and a "Review now" option); **Young / Mastered**: scheduled in fuzzed daily intervals, with words marked **Mastered** once every enabled method reaches an interval of 21 days or more.
+- **Automatic Model Tuning**: Once you accumulate 400 reviews spaced a day or more apart, the app automatically optimizes FSRS parameters in the background to fit your memory curve, re-evaluating every 20% growth in reviews.
+- **Daily New Card Limit**: Defaults to 20 cards per day (counted per review method); due review cards are never capped.
+
+### Keyboard Shortcuts
+
+| Page | Key | Action |
+| --- | --- | --- |
+| Words | `Ctrl+F` / `Esc` | Focus search / clear search or cancel editing |
+| Edit word | `Ctrl+Enter` | Save changes |
+| Review | `Space` / `Enter` | Start review, show answer, check spelling, continue after error |
+| Review | `1` / `2` / `3` / `4` | Rate as Again / Hard / Good / Easy |
+| Review | `R` / `E` | Play word audio / read example aloud |
+| Review | `M` / `S` | Toggle star / suspend word |
+| Review | `L` | Toggle Chinese / English definitions |
+| Review | `Ctrl+Z` | Undo last rating or suspension (multi-step) |
+
+### Import, Export & Data Storage
+
+Available at the bottom of the Settings page:
+
+- **JSON Backup**: Exports all word data and review progress for migrating or restoring across devices (audio is re-downloaded on playback).
+- **CSV / TXT Tables**: Excel-compatible export without review progress. Headerless files map column 1 to word and column 2 to Chinese definition; header rows auto-detect English or Chinese column names (`word`, `pos`, `meaning`, `definition`, `example`, `exampleZh`, `note`, `list`), supporting comma/tab delimiters and UTF-8/GBK encodings.
+- Existing words and words missing from the dictionary are skipped during import (existing words are still added to the specified word list); empty definitions fall back to the dictionary.
+- **Local Data Folder**: `%APPDATA%\com.kexuejia.flashcard\` containing `flashcard.db` (SQLite) and `audio\` (cached MP3s). Back up this folder to preserve all data.
+
+### Data Sources & Credits
+
+- **Dictionary**: [ECDICT](https://github.com/skywind3000/ECDICT) (MIT License; see `src-tauri/resources/ECDICT-LICENSE.txt`)
+- **Exam Word Lists**: Zhongkao through GRE sourced from ECDICT tags; US Citizenship vocabulary compiled from official USCIS reading/writing lists (public domain; see `scripts/presets/uscis.txt`)
+- **Pronunciation**: Fetched on demand on first playback from Youdao Dictionary's web endpoint (unofficial; falls back to system TTS when unavailable; no Youdao content is bundled)
+- **Icons & Fonts**: [Lucide](https://lucide.dev) (ISC), [Literata](https://github.com/googlefonts/literata) & [Andika](https://software.sil.org/andika/) (SIL OFL 1.1)
+
+### Development
+
+**Stack**: Tauri 2 (Rust) + React + TypeScript + Vite + SQLite.  
+**Prerequisites**: Node.js, pnpm, Rust (MSVC toolchain), Visual Studio C++ Build Tools, WebView2 (built into Windows 11), and Python 3 (standard library only, for building the dictionary).
+
+```powershell
+pnpm install                                    # Install frontend dependencies
+python scripts/build_ecdict.py                  # Build offline dictionary src-tauri/resources/ecdict.db
+pnpm tauri dev                                  # Run in development mode
+pnpm tauri build                                # Build local release binaries & installers
+cargo test --manifest-path src-tauri/Cargo.toml # Run Rust unit tests
+```
+
+### License
+
+This project is licensed under the [MIT License](LICENSE). Third-party data, fonts, and icons remain subject to their respective licenses (see "Data Sources & Credits" above).

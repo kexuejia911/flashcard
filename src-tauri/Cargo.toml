@@ -3,6 +3,7 @@ name = "flashcard"
 version = "0.1.0"
 description = "本地 flashcard 记忆卡片"
 authors = ["kexuejia911"]
+license = "MIT"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

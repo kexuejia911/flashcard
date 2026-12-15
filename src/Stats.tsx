@@ -35,23 +35,23 @@ export default function StatsPage() {
     { key: "mastered", label: t("已掌握", "Mastered"), n: s.mastered },
     { key: "young", label: t("巩固中", "Young"), n: s.young },
     { key: "learning", label: t("学习中", "Learning"), n: s.learning },
-    { key: "fresh", label: t("没学过", "New"), n: s.newWords },
+    { key: "fresh", label: t("未学习", "New"), n: s.newWords },
     { key: "suspended", label: t("已暂停", "Suspended"), n: s.suspended },
   ].filter((x) => x.key !== "suspended" || x.n > 0);
 
   return (
     <div className="stats">
       <section className="stat-tiles">
-        <Tile icon={Repeat} label={t("今天复习", "Reviews today")} value={s.todayReviews} unit={t("次", "")} />
+        <Tile icon={Repeat} label={t("今日复习", "Reviews today")} value={s.todayReviews} unit={t("次", "")} />
         <Tile
           icon={Sparkles}
-          label={t("今天新学", "New today")}
+          label={t("今日新学", "New today")}
           value={s.todayNew}
           unit={t(`/ ${getNewLimit()} 张`, `/ ${getNewLimit()}`)}
         />
         <Tile
           icon={Target}
-          label={t("今天记住率", "Recall today")}
+          label={t("今日记忆率", "Recall today")}
           value={accuracy === null ? "—" : accuracy}
           unit={accuracy === null ? "" : "%"}
         />
@@ -65,9 +65,9 @@ export default function StatsPage() {
 
       <section className="stat-box progress-box">
         <div className="box-head">
-          <h3>{t("单词进度", "Progress")}</h3>
+          <h3>{t("学习进度", "Progress")}</h3>
           <span className="muted">
-            {t(`共 ${s.total} 个 · 累计复习 ${s.totalReviews} 次`, `${s.total} words · ${s.totalReviews} reviews in total`)}
+            {t(`共 ${s.total} 个单词 · 累计复习 ${s.totalReviews} 次`, `${plural(s.total, "word")} · ${plural(s.totalReviews, "review")} total`)}
           </span>
         </div>
         <div className="stack">
@@ -89,15 +89,15 @@ export default function StatsPage() {
         </ul>
         <p className="muted small">
           {t(
-            "只看设置里选了的复习方式。学习中：有卡刚学或刚忘，当天还要再练几遍；巩固中：已按天安排复习；已掌握：每种方式都学过，复习间隔都达到 21 天。",
-            "Counts only the review methods chosen in Settings. Learning: a card was just learned or forgotten and is practiced again today. Young: scheduled in days. Mastered: every method learned, all intervals 21 days or more.",
+            "仅统计设置中已启用的复习方式。学习中：处于当日短期学习或重学阶段；巩固中：已进入按天间隔复习阶段；已掌握：所有已启用方式均已学习，且复习间隔均达到 21 天及以上。",
+            "Counts only review methods enabled in Settings. Learning: in same-day learning or relearning steps. Young: scheduled in daily intervals. Mastered: all enabled methods learned with intervals of 21 days or more.",
           )}
         </p>
       </section>
 
       <section className="stat-box history-box">
         <div className="box-head">
-          <h3>{t("最近 30 天复习次数", "Reviews in the last 30 days")}</h3>
+          <h3>{t("近 30 天复习次数", "Reviews in the last 30 days")}</h3>
         </div>
         <div className="chart">
           <span className="chart-max">{histMax}</span>
@@ -125,7 +125,7 @@ export default function StatsPage() {
 
       <section className="stat-box forecast-box">
         <div className="box-head">
-          <h3>{t("未来 7 天要复习的卡片", "Cards due in the next 7 days")}</h3>
+          <h3>{t("未来 7 天待复习卡片", "Cards due in the next 7 days")}</h3>
         </div>
         <div className="bars short">
           {s.forecast.map((n, i) => (
@@ -144,7 +144,7 @@ export default function StatsPage() {
         </div>
         <p className="muted small">
           <CalendarCheck size={13} />
-          {t("不含新词。今天的数字包括之前没复习完的。", "New words not included. Today includes overdue words.")}
+          {t("不含新词；今日数量包含已逾期未复习的卡片。", "Excludes new words. Today includes overdue cards.")}
         </p>
       </section>
     </div>

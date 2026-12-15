@@ -73,7 +73,7 @@ export default function BooksPage({
     try {
       const b = await createBook(name);
       setName("");
-      setMsg({ book: b.id, text: t(`已新建「${b.name}」，可以往里面加词了`, `Created "${b.name}"; add some words to it`) });
+      setMsg({ book: b.id, text: t(`已创建单词本「${b.name}」`, `Created "${b.name}"`) });
       await reload();
     } catch (err) {
       setMsg({ book: null, text: trError(err), error: true });
@@ -109,7 +109,7 @@ export default function BooksPage({
           value={name}
           maxLength={BOOK_MAX_CHARS * 2}
           onChange={(e) => setName(e.target.value)}
-          placeholder={t("新单词本的名字，比如「四级」「第三课」", 'New word list, e.g. "CET-4" or "Lesson 3"')}
+          placeholder={t("输入单词本名称，例如「四级」「第三课」", 'Word list name, e.g. "CET-4" or "Lesson 3"')}
         />
         <button type="submit" disabled={!name.trim() || busy}>
           <Plus size={17} />
@@ -123,8 +123,8 @@ export default function BooksPage({
           <EmptyArt />
           <p>
             {t(
-              "还没有单词本。新建一个，再往里面加词，就可以只复习这一组单词；也可以直接导入下面的考试词汇。",
-              "No word lists yet. Create one and add words to it, then you can review just that group. Or import an exam list below.",
+              "暂无单词本。创建单词本并添加单词后，可单独针对该单词本进行复习；也可直接导入下方内置考试词表。",
+              "No word lists yet. Create one and add words to review them as a focused group, or import an exam word list below.",
             )}
           </p>
         </div>
@@ -141,7 +141,7 @@ export default function BooksPage({
               onRename={(newName) =>
                 run(b.id, async () => {
                   const r = await renameBook(b.id, newName);
-                  return t(`已改名为「${r.name}」`, `Renamed to "${r.name}"`);
+                  return t(`已重命名为「${r.name}」`, `Renamed to "${r.name}"`);
                 })
               }
               onDelete={() =>
@@ -157,8 +157,8 @@ export default function BooksPage({
                 run(b.id, async () => {
                   const [w, created] = await addWordToBook(b.id, word);
                   return created
-                    ? t(`已添加新单词「${w.word}」`, `Added the new word "${w.word}"`)
-                    : t(`已把「${w.word}」加进来`, `Added "${w.word}" to this list`);
+                    ? t(`已添加新单词「${w.word}」`, `Added new word "${w.word}"`)
+                    : t(`已将「${w.word}」加入该单词本`, `Added "${w.word}" to this list`);
                 })
               }
             />
@@ -169,8 +169,8 @@ export default function BooksPage({
       <h2 className="section-title">{t("考试词汇", "Exam word lists")}</h2>
       <p className="section-desc">
         {t(
-          "一键导入考试词汇：建一个同名的单词本，还没有的词按常用程度从高到低依次加入（新卡每天按上限放出，常用词先学），已有的词只加进单词本。",
-          "Import exam vocabulary in one click: a word list with the same name is created; words you don't have yet are added from most to least common (new cards are released daily up to your limit, so common words come first), and words you already have are just added to the list.",
+          "一键导入内置考试词表：将自动创建同名单词本，未添加的单词按词频从高到低依次导入（新卡每日按上限释放，高频词优先学习），已有单词仅归入该单词本。",
+          "Import built-in exam vocabulary in one click: creates a word list with the same name, imports missing words from most to least frequent (new cards are released daily up to your limit so common words come first), and adds existing words to the list.",
         )}
       </p>
       <ul className="preset-list">
@@ -188,10 +188,12 @@ export default function BooksPage({
               onImport={() =>
                 run(info.id, async () => {
                   const r = await importPreset(info.id, info.name);
-                  return t(
-                    `已导入「${info.name}」：新加 ${r.added} 个词，${r.skipped} 个已有的词加进了单词本`,
-                    `Imported "${info.name}": ${plural(r.added, "new word")}, ${plural(r.skipped, "existing word")} added to the list`,
-                  );
+                  return r.skipped > 0
+                    ? t(
+                        `已导入「${info.name}」：新增 ${r.added} 个单词，另有 ${r.skipped} 个已有单词已加入该单词本`,
+                        `Imported "${info.name}": ${plural(r.added, "new word")}, ${plural(r.skipped, "existing word")} added to the list`,
+                      )
+                    : t(`已导入「${info.name}」：新增 ${r.added} 个单词`, `Imported "${info.name}": ${plural(r.added, "new word")}`);
                 })
               }
             />
@@ -228,12 +230,12 @@ function PresetCard({
         <span className="preset-total">{t(`${p.total} 词`, plural(p.total, "word"))}</span>
       </div>
       {desc && <p className="preset-desc">{desc}</p>}
-      <div className="preset-progress" title={t(`已有 ${p.owned} 个`, `${p.owned} already added`)}>
+      <div className="preset-progress" title={t(`已添加 ${p.owned} 词`, `${p.owned} already added`)}>
         <div style={{ width: `${owned}%` }} />
       </div>
       <div className="preset-foot">
         <span className="muted">
-          {p.owned > 0 ? t(`已有 ${p.owned} 个`, `${p.owned} added`) : t("还没有导入", "Not imported")}
+          {p.owned > 0 ? t(`已添加 ${p.owned} 词`, `${p.owned} added`) : t("未导入", "Not imported")}
         </span>
         <button
           className={confirm ? "small" : "ghost small"}
@@ -247,9 +249,9 @@ function PresetCard({
         >
           {!confirm && <Download size={15} />}
           {fresh === 0
-            ? t("全部已有", "All added")
+            ? t("已全部添加", "All added")
             : confirm
-              ? t(`确认加入 ${fresh} 个新词`, `Add ${plural(fresh, "new word")}`)
+              ? t(`确认导入 ${fresh} 个新词`, `Import ${plural(fresh, "new word")}`)
               : t("导入", "Import")}
         </button>
       </div>
@@ -301,13 +303,13 @@ function BookCard({
           <>
             <button
               className="book-name"
-              title={t("查看这个单词本里的单词", "Show the words in this list")}
+              title={t("查看该单词本中的单词", "View words in this list")}
               onClick={onOpen}
             >
               {b.name}
             </button>
             <div className="actions">
-              <button className="icon-btn" title={t("改名", "Rename")} onClick={() => setRenaming(b.name)}>
+              <button className="icon-btn" title={t("重命名", "Rename")} onClick={() => setRenaming(b.name)}>
                 <Pencil size={15} />
               </button>
               {confirm ? (
@@ -317,13 +319,13 @@ function BookCard({
                   onClick={onDelete}
                   onMouseLeave={() => setConfirm(false)}
                 >
-                  {t("确认删除", "Delete")}
+                  {t("确认删除", "Confirm delete")}
                 </button>
               ) : (
                 <button
                   className="icon-btn danger-icon"
                   disabled={busy}
-                  title={t("删除单词本（里面的单词和复习进度都留着）", "Delete the list (its words and progress are kept)")}
+                  title={t("删除单词本（保留其中的单词与复习进度）", "Delete word list (words and review progress are kept)")}
                   onClick={() => setConfirm(true)}
                 >
                   <Trash2 size={15} />
@@ -356,10 +358,10 @@ function BookCard({
         <span className={b.due > 0 ? "book-due" : undefined}>
           {b.due > 0 ? (
             <>
-              {t("今天要复习", "Due today")} <b>{b.due}</b>
+              {t("今日待复习", "Due today")} <b>{b.due}</b>
             </>
           ) : (
-            t("今天没有要复习的", "Nothing due today")
+            t("今日无待复习", "Nothing due today")
           )}
         </span>
       </div>
@@ -367,18 +369,18 @@ function BookCard({
         <input
           value={word}
           onChange={(e) => setWord(e.target.value)}
-          placeholder={t("往这个单词本里加词", "Add a word to this list")}
+          placeholder={t("添加单词到此单词本", "Add a word to this list")}
           spellCheck={false}
         />
         <button type="submit" className="ghost small" disabled={busy || !word.trim()}>
           <Plus size={15} />
-          {t("加入", "Add")}
+          {t("添加", "Add")}
         </button>
         <button
           type="button"
           className="small"
           disabled={b.due === 0}
-          title={b.due === 0 ? t("今天没有要复习的", "Nothing due today") : t("只复习这个单词本", "Review just this list")}
+          title={b.due === 0 ? t("今日无待复习", "Nothing due today") : t("复习此单词本", "Review this list")}
           onClick={onReview}
         >
           <GalleryVerticalEnd size={15} />

@@ -135,21 +135,21 @@ export default function Review({
   }
 
   const scopePicker = books.length > 0 && (
-    <label className="scope-picker" title={t("复习范围：只复习某个单词本里的单词", "Review scope: only words in one word list")}>
+    <label className="scope-picker" title={t("复习范围：选择要复习的单词本", "Review scope: choose a word list to review")}>
       <LibraryBig size={16} aria-hidden="true" />
       <select
         className={scope === null ? "scope-select" : "scope-select active"}
         value={scope === null ? "all" : String(scope)}
         onChange={(e) => chooseScope(e.target.value === "all" ? null : Number(e.target.value))}
       >
-        <option value="all">{t("全部单词", "all words")}</option>
+        <option value="all">{t("全部单词", "All words")}</option>
         {books.map((b) => (
           <option key={b.id} value={b.id}>
             {b.name}
-            {b.due > 0 ? t(`（今天 ${b.due} 张）`, ` (${b.due} due)`) : t("（今天没有）", " (none due)")}
+            {b.due > 0 ? t(`（今日 ${b.due} 张）`, ` (${b.due} due)`) : t("（无待复习）", " (none due)")}
           </option>
         ))}
-        <option value={NO_BOOK}>{t("不在单词本里的单词", "words not in any list")}</option>
+        <option value={NO_BOOK}>{t("未加入单词本", "Not in any list")}</option>
       </select>
     </label>
   );
@@ -158,7 +158,7 @@ export default function Review({
     scope === null
       ? t("全部单词", "All words")
       : scope === NO_BOOK
-        ? t("不在单词本里的单词", "Words not in any list")
+        ? t("未加入单词本", "Not in any list")
         : (books.find((b) => b.id === scope)?.name ?? "");
 
   /** 开始 / 继续复习 */
@@ -408,7 +408,7 @@ export default function Review({
           {depth >= 2 && <span className="deck-card deck-under2" />}
           {depth >= 1 && <span className="deck-card deck-under" />}
           <span className="deck-card deck-top">
-            <span className="deck-head">{t("今天要复习", "Due today")}</span>
+            <span className="deck-head">{t("今日待复习", "Due today")}</span>
             <span className="deck-count">{queue.length}</span>
             <span className="deck-unit">{t("张卡片", queue.length === 1 ? "card" : "cards")}</span>
           </span>
@@ -441,25 +441,25 @@ export default function Review({
         <div className="countdown">{formatClock(nextDue - now)}</div>
         <p>
           {t(
-            `还有 ${queue.length} 张卡在学习步骤里，倒计时结束后自动出下一张。`,
-            `${plural(queue.length, "card")} still in learning steps. The next one shows up when the timer runs out.`,
+            `还有 ${queue.length} 张卡片处于学习阶段，倒计时结束后将自动显示下一张。`,
+            `${plural(queue.length, "card")} still in learning steps. The next card will appear automatically when the timer ends.`,
           )}
         </p>
         <p className="hint">
           {t(
-            "刚学的词隔一会儿再考一次，才记得牢。",
-            "New words stick better when tested again after a short break.",
+            "短时间间隔后再次复习，有助于巩固记忆。",
+            "Short-interval review helps reinforce new memories.",
           )}
         </p>
         <div className="done-actions">
-          <button onClick={() => setForce(true)}>{t("不等了，现在复习", "Review now")}</button>
+          <button onClick={() => setForce(true)}>{t("提前复习", "Review now")}</button>
           <button className="ghost" onClick={end}>
-            {t("结束", "End")}
+            {t("结束复习", "End")}
           </button>
           {history.length > 0 && (
             <button className="ghost" disabled={busy} onClick={undo}>
               <Undo2 size={16} />
-              {t("撤销上一步", "Undo")}
+              {t("撤销", "Undo")}
             </button>
           )}
         </div>
@@ -470,7 +470,7 @@ export default function Review({
   if (!current) {
     // 开始页上没有要复习的：可以换单词本；复习中做完了：只能返回开始页
     const scopeText =
-      scope === null ? "" : scope === NO_BOOK ? t("不在单词本里的单词", "Words outside word lists") : t(`「${scopeName}」`, `"${scopeName}"`);
+      scope === null ? "" : scope === NO_BOOK ? t("未加入单词本的单词", "Words not in any list") : t(`「${scopeName}」`, `"${scopeName}"`);
     const actions = (
       <div className="done-actions">
         {started ? (
@@ -490,7 +490,7 @@ export default function Review({
         {history.length > 0 && (
           <button className="ghost" disabled={busy} onClick={undo}>
             <Undo2 size={16} />
-            {t("撤销上一步", "Undo")}
+            {t("撤销", "Undo")}
           </button>
         )}
       </div>
@@ -503,11 +503,11 @@ export default function Review({
           <DoneArt />
           <h2>
             {doneCount > 0
-              ? t(`${scopeText}今天的复习完成了`, `${scopeText} done for today`)
-              : t(`${scopeText}今天没有要复习的了`, `Nothing left in ${scopeText} today`)}
+              ? t(`${scopeText}今日复习已完成`, `${scopeText} — done for today`)
+              : t(`${scopeText}今日暂无待复习卡片`, `Nothing due in ${scopeText} today`)}
           </h2>
           {doneCount > 0 && (
-            <p>{t(`这次复习了 ${doneCount} 张卡片。`, `You reviewed ${plural(doneCount, "card")}.`)}</p>
+            <p>{t(`本次共复习 ${doneCount} 张卡片。`, `You reviewed ${plural(doneCount, "card")} this session.`)}</p>
           )}
           {actions}
         </div>
@@ -520,17 +520,17 @@ export default function Review({
       return (
         <div className="review-state">
           <EmptyArt />
-          <h2>{t("还没有单词", "No words yet")}</h2>
+          <h2>{t("暂无单词", "No words yet")}</h2>
           <p>
             {t(
-              "先加几个想记的单词，或者到「单词本」页一键导入考试词汇。",
-              "Add a few words you want to learn, or import an exam word list on the Lists page.",
+              "请先添加需要学习的单词，或在「单词本」页面导入内置考试词表。",
+              "Add words you want to learn, or import a built-in exam word list on the Lists page.",
             )}
           </p>
           <div className="done-actions">
             <button onClick={onGoWords}>
               <Plus size={17} />
-              {t("去添加单词", "Add words")}
+              {t("添加单词", "Add words")}
             </button>
           </div>
         </div>
@@ -539,27 +539,27 @@ export default function Review({
     return (
       <div className="review-state">
         <DoneArt />
-        <h2>{doneCount > 0 ? t("今天的复习完成了", "All done for today") : t("今天没有要复习的了", "Nothing left to review today")}</h2>
-        {doneCount > 0 && <p>{t(`这次复习了 ${doneCount} 张卡片。`, `You reviewed ${plural(doneCount, "card")}.`)}</p>}
+        <h2>{doneCount > 0 ? t("今日复习已完成", "All done for today") : t("今日暂无待复习卡片", "Nothing due for review today")}</h2>
+        {doneCount > 0 && <p>{t(`本次共复习 ${doneCount} 张卡片。`, `You reviewed ${plural(doneCount, "card")} this session.`)}</p>}
         {waiting > 0 && stats && stats.todayNew < getNewLimit() && (
           <p className="hint">
             {t(
-              `还有 ${waiting} 个词今天已经复习过，新的复习方式明天再出（同一个词一天只出一张卡）。`,
-              `${plural(waiting, "word")} already reviewed today will start the new review methods tomorrow (one card per word a day).`,
+              `另有 ${waiting} 个单词今日已复习，其余复习方式将于明日安排（每个单词每日仅出一张卡片）。`,
+              `${plural(waiting, "word")} already reviewed today will introduce additional review methods tomorrow (one card per word per day).`,
             )}
           </p>
         )}
         {waiting > 0 && stats && stats.todayNew >= getNewLimit() && (
           <p className="hint">
             {t(
-              `今天的新卡名额（${getNewLimit()} 张）已经用完，还有 ${waiting} 个新词明天再学。想多学一些，可以在「设置」页调高每日新卡上限。`,
-              `Today's new-card limit (${getNewLimit()}) is used up; ${plural(waiting, "new word")} will come tomorrow. To learn more, raise the limit on the Settings page.`,
+              `今日新卡上限（${getNewLimit()} 张）已达，剩余 ${waiting} 个新词将于明日安排。如需增加，可在「设置」中调整每日新卡上限。`,
+              `Today's new card limit (${getNewLimit()}) has been reached; ${plural(waiting, "new word")} will be scheduled tomorrow. You can adjust this limit in Settings.`,
             )}
           </p>
         )}
         {stats && stats.forecast[1] > 0 && (
           <p className="hint">
-            {t(`明天有 ${stats.forecast[1]} 张卡片要复习。`, `${plural(stats.forecast[1], "card")} due tomorrow.`)}
+            {t(`明日预计复习 ${stats.forecast[1]} 张卡片。`, `${plural(stats.forecast[1], "card")} due tomorrow.`)}
           </p>
         )}
         {actions}
@@ -576,7 +576,7 @@ export default function Review({
       <div className="card-word">{w.word}</div>
       <div className="card-sub">
         {w.phonetic && <span className="card-phonetic">/{w.phonetic}/</span>}
-        <button className="play-btn" title={t("重听（R）", "Replay (R)")} onClick={() => playWord(w)}>
+        <button className="play-btn" title={t("播放发音（R）", "Play audio (R)")} onClick={() => playWord(w)}>
           <Volume2 size={19} />
         </button>
       </div>
@@ -609,14 +609,14 @@ export default function Review({
           <button
             className="icon-btn"
             disabled={history.length === 0 || busy}
-            title={t("撤销上一步（Ctrl+Z）", "Undo last step (Ctrl+Z)")}
+            title={t("撤销（Ctrl+Z）", "Undo (Ctrl+Z)")}
             onClick={undo}
           >
             <Undo2 size={18} />
           </button>
           <button
             className="ghost small"
-            title={t("结束这次复习，回到开始页（已经复习的都保存了）", "End this session and go back (progress is saved)")}
+            title={t("结束本次复习并返回（当前进度已保存）", "End this session and go back (progress is saved)")}
             onClick={end}
           >
             <X size={15} />
@@ -633,14 +633,14 @@ export default function Review({
           <div className="card-actions">
             <button
               className={w.flagged ? "icon-btn star on" : "icon-btn star"}
-              title={w.flagged ? t("取消星标（M）", "Unstar (M)") : t("加星标（M）", "Star (M)")}
+              title={w.flagged ? t("取消星标（M）", "Unstar (M)") : t("添加星标（M）", "Star (M)")}
               onClick={toggleFlag}
             >
               <Star size={18} fill={w.flagged ? "currentColor" : "none"} />
             </button>
             <button
               className="icon-btn"
-              title={t("暂停这个词：以后不再出现在复习里（S）", "Suspend: stop showing this word in reviews (S)")}
+              title={t("暂停复习：不再安排该单词复习（S）", "Suspend: exclude this word from reviews (S)")}
               onClick={suspend}
             >
               <CirclePause size={18} />
@@ -653,7 +653,7 @@ export default function Review({
           {kind === 0 && wordHead}
           {(kind === 1 || kind === 2) && <div className="card-front-meaning">{meaningBlock}</div>}
           {kind === 3 && (
-            <button className="play-btn listen" title={t("再听一遍（R）", "Listen again (R)")} onClick={() => playWord(w)}>
+            <button className="play-btn listen" title={t("重播发音（R）", "Replay audio (R)")} onClick={() => playWord(w)}>
               <Volume2 size={34} strokeWidth={1.7} />
             </button>
           )}
@@ -664,7 +664,7 @@ export default function Review({
                 className="spell-input"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
-                placeholder={kind === 3 ? t("听发音，拼出单词", "Type what you hear") : t("拼出这个单词", "Type the word")}
+                placeholder={kind === 3 ? t("听发音并输入单词", "Type what you hear") : t("请输入对应的英文单词", "Type the word")}
                 autoFocus
                 spellCheck={false}
                 autoComplete="off"
@@ -684,12 +684,12 @@ export default function Review({
                   {spell.correct ? (
                     <>
                       <Check size={16} strokeWidth={2.4} />
-                      {t("拼对了", "Correct")}
+                      {t("拼写正确", "Correct")}
                     </>
                   ) : (
                     <>
                       <X size={16} strokeWidth={2.4} />
-                      {t("你写的是", "You typed")}
+                      {t("你的拼写", "Your answer")}
                       <s>{spell.typed}</s>
                     </>
                   )}
@@ -725,8 +725,8 @@ export default function Review({
                   <TriangleAlert size={16} />
                   <span>
                     {t(
-                      `这个词已经忘了 ${lapses(w)} 次。可以在「单词」页给它加个备注、换个好记的例句，或者先暂停。`,
-                      `You've forgotten this word ${lapses(w)} times. Try adding a note or a memorable example on the Words page, or suspend it for now.`,
+                      `该单词已遗忘 ${lapses(w)} 次，建议在「单词」页添加备注或例句辅助记忆，或暂时暂停复习。`,
+                      `You've forgotten this word ${lapses(w)} times. Consider adding a note or example on the Words page, or suspending it for now.`,
                     )}
                   </span>
                 </div>
@@ -735,8 +735,7 @@ export default function Review({
           ) : (
             !spelling && (
               <button className="reveal" onClick={reveal}>
-                {kind === 1 ? t("想好了，看答案", "Show the word") : t("显示答案", "Show answer")}{" "}
-                <kbd>{t("空格", "Space")}</kbd>
+                {t("显示答案", "Show answer")} <kbd>{t("空格", "Space")}</kbd>
               </button>
             )
           )}
@@ -747,7 +746,7 @@ export default function Review({
       <div className={revealed ? "ratings" : "ratings hidden"} aria-hidden={!revealed}>
         {spell && !spell.correct ? (
           <button className="rate again wide" disabled={busy} onClick={() => rate(1)}>
-            <span className="rate-label">{t("继续（记为重来）", "Continue (counts as Again)")}</span>
+            <span className="rate-label">{t("继续（记为「重来」）", "Continue (counts as Again)")}</span>
             <kbd>{t("回车", "Enter")}</kbd>
           </button>
         ) : (
@@ -779,14 +778,14 @@ function MeaningBlock({ w, lang }: { w: Word; lang: MeaningLang }) {
       <div className={`card-meaning ${meaning.lang}`} lang={meaning.lang === "en" ? "en" : undefined}>
         {meaning.text}
         {meaning.fallback && (
-          <div className="meaning-fallback">{t("（词库里没有英文释义）", "(no English definition)")}</div>
+          <div className="meaning-fallback">{t("（词库暂无英文释义）", "(No English definition)")}</div>
         )}
       </div>
     );
   if (w.pos) return <div className="card-pos">{w.pos}</div>;
   return (
     <div className="card-empty">
-      {t("（还没有释义，可以在「单词」页编辑时自己填）", "(No definition yet — you can add one on the Words page)")}
+      {t("（暂无释义，可在「单词」页编辑添加）", "(No definition yet — add one on the Words page)")}
     </div>
   );
 }
@@ -811,7 +810,7 @@ function CardStatus({ w, kind }: { w: Word; kind: CardKind }) {
           <span className={`phase ${c.srs.phase}`}>{PHASE_LABEL[c.srs.phase]()}</span>
           <span className="card-reps">
             {t(`已复习 ${c.srs.reps} 次`, `Reviewed ${c.srs.reps}×`)}
-            {c.srs.lapses ? t(`，忘记 ${c.srs.lapses} 次`, `, forgotten ${c.srs.lapses}×`) : ""}
+            {c.srs.lapses ? t(`，遗忘 ${c.srs.lapses} 次`, `, forgotten ${c.srs.lapses}×`) : ""}
           </span>
         </>
       ) : (

@@ -26,30 +26,31 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n ==
 export function trError(e: unknown): string {
   const msg = String(e);
   if (lang === "zh") return msg;
-  const notInDict = msg.match(/^词库里没有「(.+?)」(?:，你是不是想找：(.+))?$/);
+  const notInDict = msg.match(/^词库中未找到「(.+?)」(?:，你可能想输入：(.+))?$/);
   if (notInDict) {
     const [, word, sugg] = notInDict;
     return `"${word}" is not in the dictionary` + (sugg ? `. Did you mean: ${sugg.split("、").join(", ")}?` : "");
   }
-  const dupBook = msg.match(/^已经有叫「(.+?)」的单词本了$/);
+  const dupBook = msg.match(/^单词本「(.+?)」已存在$/);
   if (dupBook) return `A word list named "${dupBook[1]}" already exists`;
   const exact: Record<string, string> = {
-    单词不能为空: "The word can't be empty",
-    这个单词已经存在: "This word already exists",
-    单词不存在: "Word not found",
-    单词本名字不能为空: "The word list name can't be empty",
+    单词不能为空: "Word cannot be empty",
+    该单词已存在: "This word already exists",
+    该单词不存在: "Word not found",
+    单词本名称不能为空: "Word list name cannot be empty",
     单词本不存在: "Word list not found",
-    没有可以撤销的评分: "Nothing to undo",
-    文件里没有找到单词: "No words found in the file",
-    数据库被锁住了: "The database is locked",
+    没有可撤销的评分记录: "Nothing to undo",
+    文件中未找到有效单词: "No valid words found in the file",
+    数据库已锁定: "Database is locked",
+    "JSON 中缺少 words 字段，不是有效的本软件备份文件": "Missing words field; not a valid backup file from this app",
   };
   if (exact[msg]) return exact[msg];
   const prefixes: [string, string][] = [
-    ["读取文件失败：", "Failed to read the file: "],
-    ["写入文件失败：", "Failed to write the file: "],
-    ["JSON 格式不对：", "Invalid JSON: "],
-    ["JSON 内容不对：", "Unexpected JSON content: "],
-    ["CSV 格式不对：", "Invalid CSV: "],
+    ["读取文件失败：", "Failed to read file: "],
+    ["写入文件失败：", "Failed to write file: "],
+    ["JSON 格式无效：", "Invalid JSON format: "],
+    ["JSON 数据结构无效：", "Invalid JSON structure: "],
+    ["CSV 格式无效：", "Invalid CSV format: "],
     ["数据库错误：", "Database error: "],
   ];
   for (const [zh, en] of prefixes) if (msg.startsWith(zh)) return en + msg.slice(zh.length);

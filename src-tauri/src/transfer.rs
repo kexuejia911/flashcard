@@ -125,17 +125,17 @@ pub fn to_json(words: &[Word], now: i64) -> String {
 /// 解析 JSON：本软件的备份文件，或者直接是单词数组。
 pub fn parse_json(text: &str) -> Result<Vec<Entry>, String> {
     let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("JSON 格式不对：{e}"))?;
+        serde_json::from_str(text).map_err(|e| format!("JSON 格式无效：{e}"))?;
     let words = if value.is_array() {
         value
     } else {
         value
             .get("words")
             .cloned()
-            .ok_or("JSON 里没有找到 words 列表，不像是本软件导出的备份")?
+            .ok_or("JSON 中缺少 words 字段，不是有效的本软件备份文件")?
     };
     let entries: Vec<Entry> =
-        serde_json::from_value(words).map_err(|e| format!("JSON 内容不对：{e}"))?;
+        serde_json::from_value(words).map_err(|e| format!("JSON 数据结构无效：{e}"))?;
     Ok(clean(entries))
 }
 
@@ -245,7 +245,7 @@ pub fn parse_csv(text: &str) -> Result<Vec<Entry>, String> {
 
     let mut rows = Vec::new();
     for rec in reader.records() {
-        let rec = rec.map_err(|e| format!("CSV 格式不对：{e}"))?;
+        let rec = rec.map_err(|e| format!("CSV 格式无效：{e}"))?;
         if rec.iter().all(|c| c.trim().is_empty()) {
             continue;
         }

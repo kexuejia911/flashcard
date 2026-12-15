@@ -93,9 +93,9 @@ export default function SettingsPage({
 
   return (
     <div className="settings">
-      <Panel icon={Languages} title={t("语言和字体", "Language and font")}>
+      <Panel icon={Languages} title={t("语言与字体", "Language & font")}>
         <div className="row">
-          <span className="row-name">{t("界面语言", "Interface")}</span>
+          <span className="row-name">{t("界面语言", "Interface language")}</span>
           <Segmented
             value={getLang()}
             onChange={onLangChange}
@@ -106,7 +106,7 @@ export default function SettingsPage({
           />
         </div>
         <div className="row">
-          <span className="row-name">{t("释义", "Definitions")}</span>
+          <span className="row-name">{t("释义语言", "Definition language")}</span>
           <Segmented
             value={meaningLang}
             onChange={setMeaningLang}
@@ -118,8 +118,8 @@ export default function SettingsPage({
         </div>
         <p className="row-desc">
           {t(
-            "复习时也可以点卡片上方的「中 / EN」或按 L 临时切换。显示英文释义时不显示例句的中文翻译；词库里没有英文释义的词仍显示中文，可以在单词页编辑时自己写。",
-            "You can also switch with the 中 / EN buttons on the review page, or press L. With English definitions, example translations are hidden. Words without an English definition fall back to Chinese; you can write your own on the Words page.",
+            "复习时也可点击卡片顶部的「中 / EN」按钮或按 L 键临时切换。使用英文释义时将隐藏例句中文翻译；若词库暂无英文释义，则自动回退显示中文，可在「单词」页编辑补充。",
+            "You can also switch on the review page using the 中 / EN toggle or by pressing L. When using English definitions, Chinese example translations are hidden. Words without an English definition fall back to Chinese and can be edited on the Words page.",
           )}
         </p>
         <div className="row">
@@ -142,8 +142,8 @@ export default function SettingsPage({
         </p>
         <p className="row-desc">
           {t(
-            "单词、例句和英文释义用的字体。Literata 是印刷体，字母和词典、原版书上印的一样；Andika 是专门给初学读写的人设计的，字大、字距宽，a 和 g 是手写的写法。两种都能分清大写 I、小写 l 和数字 1。",
-            "Used for words, examples and English definitions. Literata is a book typeface, with letters as printed in dictionaries; Andika is designed for beginning readers, larger and more open, with a and g written as by hand. Both tell capital I, small l and 1 apart.",
+            "应用于单词、例句及英文释义。Literata 为传统印刷衬线体，字形接近词典与原版书籍；Andika 专为读写学习者设计，字形清晰、字距舒展，采用单层手写体 a 与 g。两种字体均可清晰区分大写 I、小写 l 与数字 1。",
+            "Applied to words, examples, and English definitions. Literata is a book serif typeface similar to dictionaries and printed books; Andika is designed for learners, larger and more open, with single-story handwritten forms for a and g. Both clearly distinguish capital I, lowercase l, and 1.",
           )}
         </p>
       </Panel>
@@ -170,12 +170,12 @@ export default function SettingsPage({
         </div>
         <p className="row-desc">
           {t(
-            "每种方式是一张单独的卡，各自安排复习。同一个词一天只出一张卡：先学会第一种，之后的日子再出其他方式的新卡。至少要选一种。",
-            "Each method is a separate card with its own schedule. A word shows up at most once a day: its first card comes first, and its other methods are introduced on later days. Choose at least one.",
+            "每种复习方式对应一张独立卡片并分别排期。每个单词每日最多出现一张卡片：优先学习第一种方式，后续日期再依次引入其他方式。至少需保留一种。",
+            "Each review method is tracked as a separate card with its own schedule. Each word appears at most once per day: its first method is introduced first, followed by other methods on subsequent days. At least one must remain enabled.",
           )}
         </p>
         <label className="row">
-          <span className="row-name">{t("打乱顺序，几种方式混在一起出", "Shuffle the order, mixing the methods")}</span>
+          <span className="row-name">{t("随机打乱复习顺序", "Shuffle review order")}</span>
           <input
             type="checkbox"
             className="switch"
@@ -188,10 +188,10 @@ export default function SettingsPage({
         </label>
       </Panel>
 
-      <Panel icon={GalleryVerticalEnd} title={t("复习", "Review")}>
+      <Panel icon={GalleryVerticalEnd} title={t("复习设置", "Review settings")}>
         <div className="row">
           <label className="row-name" htmlFor="new-limit">
-            {t("每天最多学几张新卡", "New cards per day")}
+            {t("每日新卡上限", "New cards per day")}
           </label>
           <span className="row-control">
             <input
@@ -207,12 +207,12 @@ export default function SettingsPage({
         </div>
         <p className="row-desc">
           {t(
-            "每种复习方式各算一张卡；到期的旧卡不受限制，总会全部出现。一次导入很多单词时，新卡会按添加顺序每天放出一批。",
-            "Each review method counts as one card. Due cards are not limited and always show up. After a big import, new cards are released a batch a day in the order the words were added.",
+            "每种复习方式单独计为一张卡片；已到期的复习卡片不受此上限限制。批量导入单词时，新卡将按添加顺序逐日分批释放。",
+            "Each review method counts as one card. Due review cards are unlimited and always appear. After a bulk import, new cards are released in daily batches in the order added.",
           )}
         </p>
         <label className="row">
-          <span className="row-name">{t("每出现一张卡自动读一遍", "Read each card aloud when it appears")}</span>
+          <span className="row-name">{t("显示卡片时自动发音", "Auto-play pronunciation")}</span>
           <input
             type="checkbox"
             className="switch"
@@ -225,10 +225,10 @@ export default function SettingsPage({
         </label>
       </Panel>
 
-      <Panel icon={Gauge} title={t("复习安排", "Scheduling")}>
+      <Panel icon={Gauge} title={t("复习调度", "Scheduling")}>
         <div className="row">
           <label className="row-name" htmlFor="retention">
-            {t("目标记住率", "Target retention")}
+            {t("目标记忆保持率", "Target retention")}
           </label>
           <span className="row-control range">
             <input
@@ -245,8 +245,8 @@ export default function SettingsPage({
         </div>
         <p className="row-desc">
           {t(
-            `复习安排在大约还有这么大把握记得的时候，默认 ${DEFAULT_RETENTION * 100}%。调高复习更勤、记得更牢；调低复习次数少，但忘得多。只影响之后的安排，已经排好的日子不变。`,
-            `Reviews are scheduled for when you're about this likely to still remember. Default ${DEFAULT_RETENTION * 100}%. Higher means more frequent reviews and better recall; lower means fewer reviews but more forgetting. Only affects future scheduling.`,
+            `系统会在记忆保持率接近该值时安排下次复习（默认 ${DEFAULT_RETENTION * 100}%）。数值越高，复习越频繁、记忆越牢固；数值越低，复习负担越轻，但遗忘率会相应升高。调整后仅对后续排期生效，不影响已排定日期。`,
+            `Reviews are scheduled when your estimated probability of recall approaches this target (default ${DEFAULT_RETENTION * 100}%). Higher values mean more frequent reviews and stronger retention; lower values reduce workload at the cost of more forgetting. Only affects future scheduling.`,
           )}
         </p>
         <div className="row">
@@ -254,29 +254,29 @@ export default function SettingsPage({
           <span className="row-value">
             {fsrs?.improved
               ? t(
-                  `已按你的 ${fsrs.reviews} 次复习优化（${new Date(fsrs.at).toLocaleDateString()}）`,
-                  `Tuned to your ${fsrs.reviews} reviews (${new Date(fsrs.at).toLocaleDateString()})`,
+                  `已根据 ${fsrs.reviews} 次复习记录优化（${new Date(fsrs.at).toLocaleDateString()}）`,
+                  `Optimized from ${fsrs.reviews} reviews (${new Date(fsrs.at).toLocaleDateString()})`,
                 )
               : fsrs
-                ? t(`按 ${fsrs.reviews} 次复习试过，默认参数最合适`, `Checked against ${fsrs.reviews} reviews; defaults fit best`)
-                : t("默认", "Default")}
+                ? t(`已基于 ${fsrs.reviews} 次复习评估，当前默认参数最优`, `Evaluated on ${fsrs.reviews} reviews; default parameters fit best`)
+                : t("默认参数", "Default")}
           </span>
         </div>
         <p className="row-desc">
           {t(
-            `软件会用你自己的复习记录自动调整记忆参数，让安排更贴合你记单词的快慢。隔天以上的复习满 ${FSRS_MIN_REVIEWS} 次时第一次调整，之后每多 20% 再调一次。`,
-            `The app tunes its memory model to your own review history, so scheduling fits how fast you learn and forget. It first tunes after ${FSRS_MIN_REVIEWS} reviews made a day or more apart, then again each time that grows by 20%.`,
+            `系统将根据你的历史复习数据自动优化记忆参数，使复习间隔更贴合个人记忆规律。跨天复习满 ${FSRS_MIN_REVIEWS} 次时首次触发优化，此后复习量每增长 20% 自动更新一次。`,
+            `The app automatically tunes its memory model using your review history so intervals match how you learn and forget. Optimization first runs after ${FSRS_MIN_REVIEWS} reviews spaced a day or more apart, and updates every 20% increase thereafter.`,
           )}
           {!fsrs &&
             fsrsCount !== null &&
             t(
-              `现在有 ${fsrsCount} 次，还差 ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} 次。`,
-              ` You have ${fsrsCount}; ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} to go.`,
+              `当前已累计 ${fsrsCount} 次，还需 ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} 次。`,
+              ` Currently ${fsrsCount} recorded; ${Math.max(FSRS_MIN_REVIEWS - fsrsCount, 0)} remaining.`,
             )}
         </p>
       </Panel>
 
-      <Panel icon={Volume2} title={t("发音", "Pronunciation")}>
+      <Panel icon={Volume2} title={t("发音设置", "Pronunciation")}>
         <label className="row">
           <span className="row-name">{t("使用真人发音", "Use recorded pronunciation")}</span>
           <input
@@ -291,15 +291,15 @@ export default function SettingsPage({
         </label>
         <p className="row-desc">
           {t(
-            "某个词第一次播放时从有道词典的在线接口下载美音并存在本地，之后离线也能播放；没联网或没有真人发音时用系统语音。关掉后不再联网下载，只播放已经下载过的，其余用系统语音。",
-            "The first time a word is played, its US pronunciation is downloaded from Youdao Dictionary's online service and saved locally, so it plays offline afterwards. Without a connection or a recording, the system voice is used. When off, nothing is downloaded; only saved recordings play, and the system voice is used for the rest.",
+            "首次播放单词时从有道词典在线下载美式真人发音并缓存至本地，后续支持离线播放；无网络或暂无真人发音时自动回退至系统语音。关闭后不再联网下载，仅播放已缓存的发音，其余使用系统语音。",
+            "Downloads US recorded pronunciation from Youdao Dictionary on first playback and caches it locally for offline use. Falls back to the system voice when offline or unavailable. When disabled, no new audio is downloaded; cached recordings still play, and other words use the system voice.",
           )}
         </p>
       </Panel>
 
-      <Panel icon={Bell} title={t("提醒", "Reminders")}>
+      <Panel icon={Bell} title={t("提醒与系统", "Reminders & system")}>
         <label className="row">
-          <span className="row-name">{t("有要复习的单词时弹系统通知", "Show a notification when cards are due")}</span>
+          <span className="row-name">{t("待复习提醒通知", "Notify when cards are due")}</span>
           <input
             type="checkbox"
             className="switch"
@@ -311,7 +311,7 @@ export default function SettingsPage({
           />
         </label>
         <label className="row">
-          <span className="row-name">{t("关闭窗口后留在托盘", "Keep running in the tray when the window is closed")}</span>
+          <span className="row-name">{t("关闭窗口时最小化到系统托盘", "Minimize to tray when closed")}</span>
           <input
             type="checkbox"
             className="switch"
@@ -340,8 +340,8 @@ export default function SettingsPage({
         </label>
         <p className="row-desc">
           {t(
-            "软件开着的时候才能提醒：窗口不在前台时，每天第一次有要复习的卡提醒一次，复习完后又有卡到期再提醒一次。留在托盘时点窗口的 × 只是隐藏，单击托盘图标打开，右键菜单里退出。开机自动启动时，留在托盘就不弹窗口，否则窗口最小化。",
-            "Reminders only work while the app is running: when the window is not in front, you get one notification the first time cards are due each day, and another if more cards become due after you finish. With the tray option, × only hides the window; click the tray icon to open it and use its right-click menu to quit. When started with Windows, the app stays in the tray, or starts minimized if the tray option is off.",
+            "仅在程序运行时触发通知：窗口不在前台时，每日首次出现待复习卡片将提醒一次；完成复习后若再次有卡片到期，会再次提醒。开启托盘驻留后，关闭窗口仅隐藏至托盘，左键单击托盘图标可重新打开，右键菜单可彻底退出。开机自启动时，若开启托盘驻留则静默启动至托盘，否则以最小化状态启动。",
+            "Notifications require the app to be running: when the window is not in focus, you receive one notification the first time cards are due each day, and another if more cards become due after you finish. With tray mode enabled, closing the window hides it to the tray — click the tray icon to reopen or right-click to quit. On Windows startup, the app starts silently in the tray if enabled, or minimized otherwise.",
           )}
         </p>
       </Panel>

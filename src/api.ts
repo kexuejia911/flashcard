@@ -40,10 +40,10 @@ export const CARD_KINDS: CardKind[] = [0, 1, 2, 3];
 
 export const cardKindLabel = (k: CardKind) =>
   [
-    t("看英文想中文", "English → meaning"),
-    t("看中文想英文", "Meaning → English"),
-    t("看中文拼写", "Spell from meaning"),
-    t("听发音拼写", "Spell from audio"),
+    t("看词识义", "English → meaning"),
+    t("看义想词", "Meaning → English"),
+    t("看义拼写", "Spell from meaning"),
+    t("听音拼写", "Spell from audio"),
   ][k];
 
 export interface Card {
@@ -378,17 +378,17 @@ export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?:
 export function formatDue(w: Word): string {
   const cards = activeCards(w);
   const dueAt = nextDue(w);
-  if (dueAt === null) return t("新词", "New");
+  if (dueAt === null) return t("未学习", "New");
   if (cards.some((c) => c.srs.phase === "relearning")) return t("重新学习", "Relearning");
   if (cards.some((c) => c.srs.phase === "learning")) return t("学习中", "Learning");
-  if (dueAt <= endOfToday()) return t("今天复习", "Due today");
+  if (dueAt <= endOfToday()) return t("今日待复习", "Due today");
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const due = new Date(dueAt * 1000);
   due.setHours(0, 0, 0, 0);
   const days = Math.round((due.getTime() - startOfToday.getTime()) / 86_400_000);
-  if (days === 1) return t("明天复习", "Due tomorrow");
-  return t(`${days}天后复习`, `Due in ${days} days`);
+  if (days === 1) return t("明日复习", "Due tomorrow");
+  return t(`${days} 天后复习`, `Due in ${days} days`);
 }
 
 /** 添加单词；词性、释义、音标来自离线词库，词库里没有的词会报错 */

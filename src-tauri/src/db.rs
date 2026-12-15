@@ -606,16 +606,16 @@ impl std::fmt::Display for WordError {
         match self {
             WordError::Empty => write!(f, "单词不能为空"),
             WordError::NotInDict { word, suggestions } => {
-                write!(f, "词库里没有「{word}」")?;
+                write!(f, "词库中未找到「{word}」")?;
                 if !suggestions.is_empty() {
-                    write!(f, "，你是不是想找：{}", suggestions.join("、"))?;
+                    write!(f, "，你可能想输入：{}", suggestions.join("、"))?;
                 }
                 Ok(())
             }
-            WordError::Duplicate => write!(f, "这个单词已经存在"),
-            WordError::NotFound => write!(f, "单词不存在"),
-            WordError::BookEmpty => write!(f, "单词本名字不能为空"),
-            WordError::BookDuplicate(name) => write!(f, "已经有叫「{name}」的单词本了"),
+            WordError::Duplicate => write!(f, "该单词已存在"),
+            WordError::NotFound => write!(f, "该单词不存在"),
+            WordError::BookEmpty => write!(f, "单词本名称不能为空"),
+            WordError::BookDuplicate(name) => write!(f, "单词本「{name}」已存在"),
             WordError::BookNotFound => write!(f, "单词本不存在"),
             WordError::Db(e) => write!(f, "数据库错误：{e}"),
         }

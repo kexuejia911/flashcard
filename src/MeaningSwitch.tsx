@@ -56,7 +56,7 @@ export default function MeaningSwitch({
     <Segmented
       value={lang}
       onChange={onChange}
-      title={t("释义显示中文还是英文", "Show definitions in Chinese or English") + (hint ?? "")}
+      title={t("切换中英文释义", "Toggle Chinese/English definitions") + (hint ?? "")}
       options={[
         { value: "zh", label: "中" },
         { value: "en", label: "EN" },

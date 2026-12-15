@@ -20,7 +20,7 @@ struct AppState {
 
 impl AppState {
     fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
-        self.db.lock().map_err(|_| "数据库被锁住了".to_string())
+        self.db.lock().map_err(|_| "数据库已锁定".to_string())
     }
 }
 
@@ -140,7 +140,7 @@ fn review_word(
     let conn = state.conn()?;
     let w = db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "单词不存在".to_string())?;
+        .ok_or_else(|| "该单词不存在".to_string())?;
     let now = db::now_secs();
     let prev = w.card(card).map(|c| &c.srs);
     // 抖动的种子：同一个词、同一张卡、第几次复习，撤销后重新评分结果一样
@@ -152,7 +152,7 @@ fn review_word(
         .map_err(|e| e.to_string())?;
     db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "单词不存在".to_string())
+        .ok_or_else(|| "该单词不存在".to_string())
 }
 
 /// 撤销这张卡最近一次评分。`prev` / `prev_due_at` 是评分前的状态（前端保存的），都为空表示评分前是新卡。
@@ -169,7 +169,7 @@ fn undo_review(
         _ => None,
     };
     db::undo_review(&*state.conn()?, id, card, prev).map_err(|e| match e {
-        db::WordError::NotFound => "没有可以撤销的评分".to_string(),
+        db::WordError::NotFound => "没有可撤销的评分记录".to_string(),
         e => e.to_string(),
     })
 }
@@ -287,7 +287,7 @@ fn import_words(
         transfer::parse_csv(&text)?
     };
     if entries.is_empty() {
-        return Err("文件里没有找到单词".into());
+        return Err("文件中未找到有效单词".into());
     }
     let book = book.as_deref().and_then(db::normalize_book);
     db::import_entries(&*state.conn()?, &entries, db::now_secs(), book.as_deref())
@@ -307,7 +307,7 @@ fn import_preset(
     preset: String,
     book: String,
 ) -> Result<db::ImportResult, String> {
-    let book = db::normalize_book(&book).ok_or_else(|| "单词本名字不能为空".to_string())?;
+    let book = db::normalize_book(&book).ok_or_else(|| "单词本名称不能为空".to_string())?;
     db::import_preset(&*state.conn()?, &preset, &book, db::now_secs()).map_err(|e| e.to_string())
 }
 

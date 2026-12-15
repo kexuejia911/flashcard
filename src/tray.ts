@@ -6,7 +6,7 @@ import { TrayIcon } from "@tauri-apps/api/tray";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
-import { t } from "./i18n";
+import { plural, t } from "./i18n";
 
 const TRAY_KEY = "tray.enabled";
 const REMIND_KEY = "remind.enabled";
@@ -101,7 +101,7 @@ let prevCount = 0;
 /** 每次算出今天要复习的卡数后调用：更新托盘提示，需要时弹通知。
  *  窗口在前台不弹；每天只提醒一次，复习完（变成 0）之后又有卡到期再提醒一次 */
 export async function onDueCount(n: number) {
-  tooltip = n > 0 ? t(`Flashcard · 今天要复习 ${n} 张`, `Flashcard · ${n} cards due today`) : "Flashcard";
+  tooltip = n > 0 ? t(`Flashcard · 今日待复习 ${n} 张`, `Flashcard · ${plural(n, "card")} due today`) : "Flashcard";
   await tray?.setTooltip(tooltip).catch(() => {});
 
   const today = new Date().toDateString();
@@ -121,7 +121,7 @@ export async function onDueCount(n: number) {
   if (granted) {
     sendNotification({
       title: "Flashcard",
-      body: t(`今天有 ${n} 张卡要复习`, `${n} cards to review today`),
+      body: t(`今日有 ${n} 张卡片待复习`, `${plural(n, "card")} due for review today`),
     });
   }
 }

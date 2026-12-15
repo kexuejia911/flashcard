@@ -71,10 +71,10 @@ const FILTERS: {
   test: (w: Word) => boolean;
 }[] = [
   { key: "all", label: () => t("全部", "All"), test: () => true },
-  { key: "due", label: () => t("今天要复习", "Due today"), test: isDueToday },
+  { key: "due", label: () => t("今日待复习", "Due today"), test: isDueToday },
   {
     key: "new",
-    label: () => t("没学过", "New"),
+    label: () => t("未学习", "New"),
     test: (w) => !w.suspended && wordStatus(w) === "new",
   },
   {
@@ -97,7 +97,7 @@ const FILTERS: {
     label: () => t("★ 星标", "★ Starred"),
     test: (w) => w.flagged,
   },
-  { key: "leech", label: () => t("顽固词", "Leeches"), test: isLeech },
+  { key: "leech", label: () => t("易忘词", "Leeches"), test: isLeech },
   {
     key: "suspended",
     label: () => t("已暂停", "Suspended"),
@@ -227,8 +227,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       replace(await setWordFlags(w.id, { suspended: !w.suspended }));
       setMessage({
         text: w.suspended
-          ? t(`已恢复「${w.word}」，会重新出现在复习里`, `Resumed "${w.word}"; it will show up in reviews again`)
-          : t(`已暂停「${w.word}」，复习时不会再出现`, `Suspended "${w.word}"; it won't show up in reviews`),
+          ? t(`已恢复「${w.word}」的复习`, `Resumed "${w.word}"`)
+          : t(`已暂停「${w.word}」的复习`, `Suspended "${w.word}"`),
       });
       onChanged();
     } catch (err) {
@@ -253,8 +253,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     setEditingId(null);
     setMessage({
       text: t(
-        `「${updated.word}」的复习进度已重置，会作为新词重新学`,
-        `Progress of "${updated.word}" reset; it will be learned again as a new word`,
+        `已重置「${updated.word}」的复习进度，将作为新词重新学习`,
+        `Reset progress for "${updated.word}"; it will be learned again as a new word`,
       ),
     });
     onChanged();
@@ -265,7 +265,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     replace(updated);
     setEditingId(null);
     setMessage({
-      text: t(`「${updated.word}」已恢复成词库内容`, `"${updated.word}" restored to the dictionary entry`),
+      text: t(`「${updated.word}」已恢复为词库默认内容`, `"${updated.word}" restored to the dictionary entry`),
     });
   }
 
@@ -303,7 +303,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
           className="word-input"
           value={word}
           onChange={(e) => setWord(e.target.value)}
-          placeholder={t("英文单词", "English word")}
+          placeholder={t("输入英文单词", "Enter an English word")}
           autoFocus
           spellCheck={false}
         />
@@ -321,16 +321,16 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
 
       {message?.suggest ? (
         <p className="msg error">
-          {t(`词库里没有「${message.suggest.word}」`, `"${message.suggest.word}" is not in the dictionary`)}
+          {t(`词库中未找到「${message.suggest.word}」`, `"${message.suggest.word}" is not in the dictionary`)}
           {message.suggest.options.length > 0 && (
             <>
-              {t("，你是不是想找：", ". Did you mean: ")}
+              {t("，你可能想输入：", ". Did you mean: ")}
               {message.suggest.options.map((o) => (
                 <button
                   key={o}
                   type="button"
                   className="suggest"
-                  title={t("填进输入框", "Put it in the box")}
+                  title={t("填入输入框", "Fill into input")}
                   onClick={() => {
                     setWord(o);
                     setMessage(null);
@@ -350,7 +350,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       <div className="list-bar">
         <span className="count">
           {narrowed
-            ? t(`找到 ${shown.length} / ${words.length} 个单词`, `${shown.length} of ${plural(words.length, "word")}`)
+            ? t(`显示 ${shown.length} / ${words.length} 个单词`, `${shown.length} of ${plural(words.length, "word")}`)
             : t(`共 ${words.length} 个单词`, plural(words.length, "word"))}
         </span>
         <span className="spacer" />
@@ -396,10 +396,10 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
               <option value="all">{t("全部单词本", "All word lists")}</option>
               {books.map((b) => (
                 <option key={b.id} value={b.id}>
-                  {b.name}（{b.words}）
+                  {t(`${b.name}（${b.words}）`, `${b.name} (${b.words})`)}
                 </option>
               ))}
-              <option value={NO_BOOK}>{t("不在单词本里", "Not in any list")}</option>
+              <option value={NO_BOOK}>{t("未加入单词本", "Not in any list")}</option>
             </select>
           )}
           <select value={sort} onChange={(e) => chooseSort(e.target.value as Sort)} title={t("排序", "Sort")}>
@@ -417,8 +417,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
           <EmptyArt />
           <p>
             {t(
-              "还没有单词。在上面输入一个英文单词，回车就加好了；也可以到「单词本」页一键导入考试词汇，或者在「设置」页从文件导入。",
-              "No words yet. Type an English word above and press Enter. You can also import an exam word list on the Lists page, or a file on the Settings page.",
+              "暂无单词。在上方输入英文单词并按回车即可添加，也可前往「单词本」页面导入内置考试词表，或在「设置」中从文件导入。",
+              "No words yet. Enter an English word above and press Enter to add it. You can also import an exam word list on the Lists page, or import a file in Settings.",
             )}
           </p>
         </div>
@@ -445,7 +445,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                 className={`entry${w.suspended ? " suspended" : ""}${confirmId === w.id ? " confirming" : ""}`}
                 onMouseLeave={() => confirmId === w.id && setConfirmId(null)}
               >
-                <button className="play-btn" title={t("播放读音", "Play pronunciation")} onClick={() => playWord(w)}>
+                <button className="play-btn" title={t("播放发音", "Play pronunciation")} onClick={() => playWord(w)}>
                   <Volume2 size={17} />
                 </button>
                 <div className="info">
@@ -455,7 +455,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     {w.pos && <span className="pos">{w.pos}</span>}
                     <button
                       className={w.flagged ? "icon-btn star on" : "icon-btn star"}
-                      title={w.flagged ? t("取消星标", "Unstar") : t("加星标", "Star")}
+                      title={w.flagged ? t("取消星标", "Unstar") : t("添加星标", "Star")}
                       onClick={() => toggleFlag(w)}
                     >
                       <Star size={15} fill={w.flagged ? "currentColor" : "none"} />
@@ -489,20 +489,20 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     {w.customized && (
                       <span
                         className="tag edited"
-                        title={t("词性或释义是自己改过的", "Part of speech or a definition edited by you")}
+                        title={t("已自定义词性或释义", "Custom part of speech or definition")}
                       >
-                        {t("已改", "Edited")}
+                        {t("已编辑", "Edited")}
                       </span>
                     )}
                     {isLeech(w) && (
                       <span
                         className="tag leech"
                         title={t(
-                          `已经忘了 ${lapses(w)} 次，试试加个备注或换个例句`,
-                          `Forgotten ${lapses(w)} times; try adding a note or a new example`,
+                          `已遗忘 ${lapses(w)} 次，建议添加备注或例句辅助记忆`,
+                          `Forgotten ${lapses(w)} times; consider adding a note or example`,
                         )}
                       >
-                        {t("顽固词", "Leech")}
+                        {t("易忘词", "Leech")}
                       </span>
                     )}
                     {w.books.map((x) => (
@@ -510,7 +510,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                         key={x.id}
                         className="book-chip"
                         style={{ "--book": bookColor(x.id) } as React.CSSProperties}
-                        title={t(`只看「${x.name}」`, `Show only "${x.name}"`)}
+                        title={t(`筛选「${x.name}」`, `Filter by "${x.name}"`)}
                         onClick={() => chooseBook(x.id)}
                       >
                         {x.name}
@@ -527,7 +527,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     title={
                       w.suspended
                         ? t("恢复复习", "Resume reviewing")
-                        : t("暂停复习：不再出现在复习里，进度保留", "Suspend: hide from reviews, keep progress")
+                        : t("暂停复习：不再安排复习，保留当前进度", "Suspend: exclude from reviews while keeping progress")
                     }
                     onClick={() => toggleSuspend(w)}
                   >
@@ -535,7 +535,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                   </button>
                   {confirmId === w.id ? (
                     <button className="danger confirm small" onClick={() => onDelete(w.id)}>
-                      {t("确认删除", "Delete")}
+                      {t("确认删除", "Confirm delete")}
                     </button>
                   ) : (
                     <button className="icon-btn danger-icon" title={t("删除", "Delete")} onClick={() => onDelete(w.id)}>
@@ -646,7 +646,7 @@ function EditRow({
             className="word-input"
             value={f.word}
             onChange={set("word")}
-            placeholder={t("英文单词", "English word")}
+            placeholder={t("输入英文单词", "Enter an English word")}
             autoFocus
             spellCheck={false}
           />
@@ -663,13 +663,13 @@ function EditRow({
               className="ghost"
               disabled={saving}
               title={t(
-                "丢掉自己改过的词性、中英文释义，换回词库里的（例句和备注不动）",
-                "Discard your edited part of speech and definitions (examples and note are kept)",
+                "放弃自定义的词性与释义，恢复为词库默认内容（保留例句与备注）",
+                "Discard custom part of speech and definitions (examples and note are kept)",
               )}
               onClick={() => run(onReset)}
             >
               <RotateCcw size={15} />
-              {t("恢复词库释义", "Restore dictionary entry")}
+              {t("恢复默认释义", "Restore dictionary entry")}
             </button>
           )}
           {w.cards.length > 0 && (
@@ -678,8 +678,8 @@ function EditRow({
               className={confirmProgress ? "danger confirm" : "ghost"}
               disabled={saving}
               title={t(
-                "清掉这个词的复习进度，变回新词重新学（单词内容、复习记录和统计不变）",
-                "Clear this word's progress so it is learned again as a new word (content, history and stats are kept)",
+                "清除该单词的复习进度，重置为未学习状态（保留单词内容、历史记录与统计数据）",
+                "Clear this word's review progress so it starts fresh as a new word (content, history, and stats are kept)",
               )}
               onClick={resetProgressClick}
               onMouseLeave={() => setConfirmProgress(false)}
@@ -705,7 +705,7 @@ function EditRow({
           <input
             value={f.example}
             onChange={set("example")}
-            placeholder={t("自己写一句", "Write your own")}
+            placeholder={t("输入英文例句（可选）", "Enter an example sentence (optional)")}
             spellCheck={false}
           />
         </label>
@@ -723,8 +723,8 @@ function EditRow({
         </div>
         <p className="edit-hint">
           {t(
-            "Ctrl+回车 保存 · Esc 取消 · 改了单词拼写时，没改过的词性和释义会换成新单词的",
-            "Ctrl+Enter to save · Esc to cancel · If you change the spelling, unedited fields switch to the new word's entry",
+            "Ctrl+Enter 保存 · Esc 取消 · 修改单词拼写后，未自定义的词性与释义将自动更新",
+            "Ctrl+Enter to save · Esc to cancel · Changing the spelling updates unedited fields to the new dictionary entry",
           )}
         </p>
         {error && <p className="msg error">{error}</p>}
@@ -740,7 +740,7 @@ function Meaning({ w, lang }: { w: Word; lang: "zh" | "en" }) {
   return (
     <div className={`meaning ${m.lang}`} lang={m.lang === "en" ? "en" : undefined}>
       {m.text}
-      {m.fallback && <span className="meaning-fallback"> {t("（没有英文释义）", "(no English definition)")}</span>}
+      {m.fallback && <span className="meaning-fallback"> {t("（暂无英文释义）", "(No English definition)")}</span>}
     </div>
   );
 }
@@ -776,7 +776,7 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
   if (books.length === 0)
     return (
       <span className="muted small">
-        {t("还没有单词本，可以到「单词本」页新建", "No word lists yet; create one on the Lists page")}
+        {t("暂无单词本，可在「单词本」页面创建", "No word lists yet — create one on the Lists page")}
       </span>
     );
   const chosen = value.map((id) => books.find((b) => b.id === id)).filter((b): b is Book => !!b);
@@ -792,7 +792,7 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
       {chosen.map((b) => (
         <span key={b.id} className="book-chip" style={{ "--book": bookColor(b.id) } as React.CSSProperties}>
           {b.name}
-          <button type="button" title={t("移出这个单词本", "Remove from this list")} onClick={() => onChange(value.filter((x) => x !== b.id))}>
+          <button type="button" title={t("从此单词本移除", "Remove from this list")} onClick={() => onChange(value.filter((x) => x !== b.id))}>
             <X size={13} />
           </button>
         </span>
@@ -801,7 +801,7 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
         <div className="book-search">
           <input
             value={query}
-            placeholder={t("搜索单词本，回车加入", "Search lists, Enter to add")}
+            placeholder={t("搜索单词本，按回车添加", "Search lists, press Enter to add")}
             onChange={(e) => {
               setQuery(e.target.value);
               setActive(0);
@@ -834,7 +834,7 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
           {open && (
             <ul className="book-options">
               {matches.length === 0 ? (
-                <li className="muted">{t("没有匹配的单词本", "No matching lists")}</li>
+                <li className="muted">{t("未找到匹配的单词本", "No matching lists")}</li>
               ) : (
                 matches.map((b, i) => (
                   <li
@@ -847,7 +847,7 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
                     onMouseEnter={() => setActive(i)}
                   >
                     {b.name}
-                    <span className="muted">{t(`${b.words} 个词`, plural(b.words, "word"))}</span>
+                    <span className="muted">{t(`${b.words} 词`, plural(b.words, "word"))}</span>
                   </li>
                 ))
               )}
@@ -859,28 +859,32 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
   );
 }
 
-/** 加词报「词库里没有」时，从错误里取出单词和拼写相近的候选（错误文案见 Rust 的 WordError::NotInDict） */
+/** 加词报「词库中未找到」时，从错误里取出单词和拼写相近的候选（错误文案见 Rust 的 WordError::NotInDict） */
 function parseSuggest(err: unknown): { word: string; options: string[] } | undefined {
-  const m = String(err).match(/^词库里没有「(.+?)」(?:，你是不是想找：(.+))?$/);
+  const m = String(err).match(/^词库中未找到「(.+?)」(?:，你可能想输入：(.+))?$/);
   return m ? { word: m[1], options: m[2] ? m[2].split("、") : [] } : undefined;
 }
 
-/** 列表里状态小圆点的颜色：已暂停 / 今天要复习 / 没学过 / 学习中 / 巩固中 / 已掌握 */
+/** 列表里状态小圆点的颜色：已暂停 / 今日待复习 / 未学习 / 学习中 / 巩固中 / 已掌握 */
 function statusOf(w: Word): string {
   if (w.suspended) return "suspended";
   if (isDueToday(w)) return "due";
   return wordStatus(w);
 }
 
-/** 筛选后没有单词时的提示，例如「「水果」里没有「已掌握」的单词。」 */
+/** 筛选后没有单词时的提示，例如「「水果」中暂无「已掌握」单词。」 */
 function emptyMessage(book: string | null, status: string | null, query: string): string {
-  const where = book === null ? "" : book === "" ? "不在单词本里的单词中，" : `「${book}」里`;
-  const what = status === null ? "单词" : `「${status}」的单词`;
   const en =
     "No " +
     (status === null ? "words" : `"${status}" words`) +
-    (book === null ? "" : book === "" ? " outside word lists" : ` in "${book}"`);
-  if (query)
-    return t(`${where}没有找到包含「${query}」的${what}。`, `${en} match "${query}".`);
-  return t(`${where}没有${what}。`, `${en}.`);
+    (book === null ? "" : book === "" ? " not in any list" : ` in "${book}"`);
+  if (book === "") {
+    const scope = status === null ? "未加入单词本" : `未加入单词本且「${status}」`;
+    if (query) return t(`未找到${scope}、包含「${query}」的单词。`, `${en} matching "${query}".`);
+    return t(`暂无${scope}的单词。`, `${en}.`);
+  }
+  const where = book === null ? "" : `「${book}」中`;
+  const what = status === null ? "单词" : `「${status}」单词`;
+  if (query) return t(`${where}未找到包含「${query}」的${what}。`, `${en} matching "${query}".`);
+  return t(`${where}暂无${what}。`, `${en}.`);
 }

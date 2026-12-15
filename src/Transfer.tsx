@@ -36,25 +36,25 @@ export default function Transfer({
       const r = await importWords(path, book);
       const parts =
         r.added === 0
-          ? [t("没有导入新单词", "No new words imported")]
-          : [t(`导入了 ${r.added} 个单词`, `Imported ${plural(r.added, "word")}`)];
-      if (r.withProgress) parts.push(t(`其中 ${r.withProgress} 个带复习进度`, `${r.withProgress} with review progress`));
+          ? [t("未导入新单词", "No new words imported")]
+          : [t(`成功导入 ${r.added} 个单词`, `Imported ${plural(r.added, "word")}`)];
+      if (r.withProgress) parts.push(t(`其中 ${r.withProgress} 个包含复习进度`, `${r.withProgress} with review progress`));
       if (r.skipped)
         parts.push(
           book.trim()
             ? t(
-                `${r.skipped} 个已存在，内容没动，只加到了单词本`,
-                `${r.skipped} already existed; they were only added to the word list`,
+                `${r.skipped} 个已存在（保留原内容，仅加入单词本）`,
+                `${r.skipped} already existed (kept existing content, added to word list)`,
               )
-            : t(`${r.skipped} 个已存在，跳过了`, `${r.skipped} already existed and were skipped`),
+            : t(`${r.skipped} 个已存在并跳过`, `${r.skipped} already existed and skipped`),
         );
       if (r.notFound.length) {
         const names = r.notFound.slice(0, 5).join(t("、", ", "));
         const more = r.notFound.length > 5 ? t(" 等", ", …") : "";
         parts.push(
           t(
-            `${r.notFound.length} 个词库里没有，跳过了（${names}${more}）`,
-            `${r.notFound.length} not in the dictionary and skipped (${names}${more})`,
+            `${r.notFound.length} 个词库未收录并跳过（${names}${more}）`,
+            `${r.notFound.length} not in dictionary and skipped (${names}${more})`,
           ),
         );
       }
@@ -82,7 +82,7 @@ export default function Transfer({
     setBusy(true);
     try {
       const n = await exportWords(path);
-      onMessage({ text: t(`已导出 ${n} 个单词到 ${path}`, `Exported ${plural(n, "word")} to ${path}`) });
+      onMessage({ text: t(`已导出 ${n} 个单词至 ${path}`, `Exported ${plural(n, "word")} to ${path}`) });
     } catch (e) {
       onMessage({ text: t("导出失败：", "Export failed: ") + trError(e), error: true });
     } finally {
@@ -95,26 +95,26 @@ export default function Transfer({
       <section className="panel">
         <h3>
           <FileUp size={18} />
-          {t("从文件导入", "Import from a file")}
+          {t("导入数据", "Import data")}
         </h3>
         {getLang() === "zh" ? (
           <p>
-            支持本软件导出的 <b>JSON 备份</b>（含复习进度），以及 <b>CSV / TXT 表格</b>：
-            每行一个单词，第 2 列可以写中文释义；也可以带表头（单词、词性、中文释义、英文释义、英文例句、例句翻译、备注、单词本）。
-            一个词在几个单词本里时，用逗号或分号隔开。
+            支持导入本软件导出的 <b>JSON 备份</b>（含复习进度）及 <b>CSV / TXT 表格</b>：
+            每行一个单词，第 2 列可填中文释义；也支持包含表头（单词、词性、中文释义、英文释义、英文例句、例句翻译、备注、单词本）。
+            多个单词本之间使用逗号或分号分隔。
           </p>
         ) : (
           <p>
             Supports <b>JSON backups</b> exported by this app (with review progress) and <b>CSV / TXT tables</b>: one
-            word per line, optionally a Chinese definition in column 2; a header row (word, pos, meaning, definition,
-            example, note, lists — or the Chinese headers) is also recognized. Separate several word lists in one cell with
-            commas or semicolons.
+            word per line, with an optional Chinese definition in column 2; header rows (word, pos, meaning, definition,
+            example, note, lists — or Chinese headers) are also recognized. Separate multiple word lists in one cell
+            with commas or semicolons.
           </p>
         )}
         <p>
           {t(
-            "已有的单词和词库里没有的单词会跳过（已有的单词只会加到单词本）；文件里没写释义的，用词库的释义。",
-            "Existing words and words not in the dictionary are skipped (existing words are only added to the word lists); missing definitions are filled from the dictionary.",
+            "已存在或词库未收录的单词将自动跳过（已存在单词仍会加入指定单词本）；未填写释义的单词将自动使用词库默认释义。",
+            "Existing words and words not in the dictionary are skipped (existing words are still added to the specified word list); missing definitions are filled from the dictionary.",
           )}
         </p>
         <div className="transfer-buttons">
@@ -123,35 +123,35 @@ export default function Transfer({
             value={book}
             maxLength={BOOK_MAX_CHARS}
             onChange={(e) => setBook(e.target.value)}
-            placeholder={t("加到单词本（可选）", "Add to word list (optional)")}
+            placeholder={t("加入单词本（可选）", "Add to word list (optional)")}
             title={t(
-              "比如「四级」「第三课」，没有这个单词本会自动建。已经有的单词也会加进去，内容和进度不动",
-              'E.g. "CET-4" or "Lesson 3"; created if it doesn\'t exist. Words you already have are added too; their content and progress are kept',
+              "例如「四级」「第三课」，若不存在将自动创建。已存在的单词也会归入该单词本，原有内容与进度不受影响",
+              'E.g. "CET-4" or "Lesson 3"; created automatically if it does not exist. Existing words are also added without changing their content or progress',
             )}
           />
           <button disabled={busy} onClick={doImport}>
             <FileUp size={16} />
-            {t("选择文件导入…", "Choose a file to import…")}
+            {t("选择文件导入…", "Choose file to import…")}
           </button>
         </div>
       </section>
       <section className="panel">
         <h3>
           <FileDown size={18} />
-          {t("导出", "Export")}
+          {t("导出数据", "Export data")}
         </h3>
         <p>
           <b>{t("JSON 备份", "JSON backup")}</b>
           {t(
-            "：包含全部内容和复习进度，换电脑时导入即可恢复（发音会重新下载）。",
-            ": everything including review progress; import it on another computer to restore (pronunciations are downloaded again).",
+            "：包含全部单词内容与复习进度，可用于跨设备迁移与恢复（发音将在播放时重新下载）。",
+            ": includes all word data and review progress; import on another computer to restore (audio is re-downloaded on playback).",
           )}
         </p>
         <p>
           <b>{t("CSV 表格", "CSV spreadsheet")}</b>
           {t(
-            "：可以用 Excel 打开查看、编辑，改完也能再导入。不含复习进度。",
-            ": open and edit in Excel, then import again. No review progress.",
+            "：支持使用 Excel 查看与编辑，修改后可重新导入，不包含复习进度。",
+            ": view and edit in Excel, then re-import as needed. Excludes review progress.",
           )}
         </p>
         <div className="transfer-buttons">
