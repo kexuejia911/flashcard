@@ -11,9 +11,11 @@ import {
   formatDue,
   isDueToday,
   isIncomplete,
+  isLeech,
   listWords,
   matchesQuery,
   playWord,
+  setWordFlags,
   speak,
   updateWord,
   wordStatus,
@@ -33,19 +35,23 @@ function autoMessage(prefix: string, w: Word) {
   };
 }
 
-type Filter = "all" | "due" | "new" | "learning" | "young" | "mastered";
+type Filter = "all" | "due" | "new" | "learning" | "young" | "mastered" | "flagged" | "leech" | "suspended";
 type Sort = "added-desc" | "added-asc" | "due" | "alpha";
 
 const FILTER_KEY = "words.filter";
 const SORT_KEY = "words.sort";
 
+// 状态几类不含已暂停的（和统计页一致），已暂停单独一类
 const FILTERS: { key: Filter; label: string; test: (w: Word) => boolean }[] = [
   { key: "all", label: "全部", test: () => true },
   { key: "due", label: "今天要复习", test: isDueToday },
-  { key: "new", label: "没学过", test: (w) => wordStatus(w) === "new" },
-  { key: "learning", label: "学习中", test: (w) => wordStatus(w) === "learning" },
-  { key: "young", label: "巩固中", test: (w) => wordStatus(w) === "young" },
-  { key: "mastered", label: "已掌握", test: (w) => wordStatus(w) === "mastered" },
+  { key: "new", label: "没学过", test: (w) => !w.suspended && wordStatus(w) === "new" },
+  { key: "learning", label: "学习中", test: (w) => !w.suspended && wordStatus(w) === "learning" },
+  { key: "young", label: "巩固中", test: (w) => !w.suspended && wordStatus(w) === "young" },
+  { key: "mastered", label: "已掌握", test: (w) => !w.suspended && wordStatus(w) === "mastered" },
+  { key: "flagged", label: "★ 星标", test: (w) => w.flagged },
+  { key: "leech", label: "顽固词", test: isLeech },
+  { key: "suspended", label: "已暂停", test: (w) => w.suspended },
 ];
 
 /** 到期时间排序：没学过的排在最后 */
@@ -146,6 +152,26 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       setMessage({ text: String(err), error: true });
     } finally {
       setConfirmId(null);
+    }
+  }
+
+  async function toggleFlag(w: Word) {
+    try {
+      replace(await setWordFlags(w.id, { flagged: !w.flagged }));
+    } catch (err) {
+      setMessage({ text: String(err), error: true });
+    }
+  }
+
+  async function toggleSuspend(w: Word) {
+    try {
+      replace(await setWordFlags(w.id, { suspended: !w.suspended }));
+      setMessage({
+        text: w.suspended ? `已恢复「${w.word}」，会重新出现在复习里` : `已暂停「${w.word}」，复习时不会再出现`,
+      });
+      onChanged();
+    } catch (err) {
+      setMessage({ text: String(err), error: true });
     }
   }
 
@@ -347,7 +373,11 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                 onCancel={() => setEditingId(null)}
               />
             ) : (
-              <li key={w.id} onMouseLeave={() => confirmId === w.id && setConfirmId(null)}>
+              <li
+                key={w.id}
+                className={w.suspended ? "suspended" : undefined}
+                onMouseLeave={() => confirmId === w.id && setConfirmId(null)}
+              >
                 <button
                   className="play"
                   title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
@@ -358,11 +388,23 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                 <div className="info">
                   <div className="line">
                     <span className="word">{w.word}</span>
+                    <button
+                      className={w.flagged ? "star on" : "star"}
+                      title={w.flagged ? "取消星标" : "加星标"}
+                      onClick={() => toggleFlag(w)}
+                    >
+                      {w.flagged ? "★" : "☆"}
+                    </button>
                     {w.pos && <span className="pos">{w.pos}</span>}
                     <span className={w.audioFile ? "tag real" : "tag tts"}>
                       {w.audioFile ? "真人" : "系统语音"}
                     </span>
-                    <span className="due">{formatDue(w)}</span>
+                    {isLeech(w) && (
+                      <span className="tag leech" title={`已经忘了 ${w.srs?.lapses} 次，试试加个备注或换个例句`}>
+                        顽固词
+                      </span>
+                    )}
+                    <span className="due">{w.suspended ? "已暂停" : formatDue(w)}</span>
                   </div>
                   {w.meaning && <div className="meaning">{w.meaning}</div>}
                   {w.example && (
@@ -392,6 +434,13 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                   )}
                   <button className="ghost" onClick={() => setEditingId(w.id)}>
                     编辑
+                  </button>
+                  <button
+                    className="ghost"
+                    title={w.suspended ? "恢复复习" : "暂停复习：不再出现在复习里，进度保留"}
+                    onClick={() => toggleSuspend(w)}
+                  >
+                    {w.suspended ? "恢复" : "暂停"}
                   </button>
                   <button
                     className={confirmId === w.id ? "danger confirm" : "danger"}

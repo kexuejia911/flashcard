@@ -19,6 +19,10 @@ export interface Word {
   /** 下次复习时间（Unix 秒），null 表示新词 */
   dueAt: number | null;
   srs: SrsState | null;
+  /** 已暂停：不进复习队列，进度保留 */
+  suspended: boolean;
+  /** 加了星标 */
+  flagged: boolean;
 }
 
 export type Phase = "learning" | "review" | "relearning";
@@ -77,6 +81,8 @@ export const reviewQueue = () =>
 
 export interface Stats {
   total: number;
+  /** 已暂停的词；下面四类都不含已暂停的 */
+  suspended: number;
   newWords: number;
   learning: number;
   young: number;
@@ -129,7 +135,15 @@ export function wordStatus(w: Word): WordStatus {
 }
 
 /** 今天（本地时间）之内到期，要复习的 */
-export const isDueToday = (w: Word) => w.dueAt !== null && w.dueAt <= endOfToday();
+export const isDueToday = (w: Word) => !w.suspended && w.dueAt !== null && w.dueAt <= endOfToday();
+
+/** 忘了这么多次就算"顽固词"，提示用户加备注 / 例句帮助记忆 */
+export const LEECH_LAPSES = 4;
+export const isLeech = (w: Word) => (w.srs?.lapses ?? 0) >= LEECH_LAPSES;
+
+/** 暂停 / 恢复、加星标 / 取消星标（不传的不改） */
+export const setWordFlags = (id: number, flags: { suspended?: boolean; flagged?: boolean }) =>
+  invoke<Word>("set_word_flags", { id, suspended: flags.suspended ?? null, flagged: flags.flagged ?? null });
 
 /** 单词列表里显示的复习状态 */
 export function formatDue(w: Word): string {

@@ -31,17 +31,18 @@
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / undo_review / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
 - `src/App.tsx`：顶栏和「复习 / 单词 / 统计」标签切换（启动默认进复习页）；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索、按状态筛选和排序（选择存在 localStorage `words.filter` / `words.sort`）
-- `src/Review.tsx`：复习界面、快捷键、例句高亮、撤销评分。撤销靠前端在本次复习里记下每次评分前的单词（不跨会话），`db::undo_review` 用它恢复状态并删掉该词最后一条日志
+- `src/Review.tsx`：复习界面、快捷键、例句高亮、撤销评分。撤销靠前端在本次复习里记下每次评分前的单词（不跨会话），`db::undo_review` 用它恢复状态并删掉该词最后一条日志；复习时暂停（S）也进撤销记录，撤销就是取消暂停
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 - `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）和每日新词上限设置
 
 ## 数据模型
 
-- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at, meaning, example, example_zh)`
+- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at, meaning, example, example_zh, suspended, flagged)`
+- `suspended` 暂停：不进复习队列、不算进统计的四类和到期预测（统计里单独计数），进度保留；`flagged` 星标，只用于筛选。顽固词不存库，前端按 `lapses >= 4`（`LEECH_LAPSES`）现算
 - `review_state(word_id PK, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：没有行就是新词。`phase` 1 学习中 / 2 复习 / 3 重新学习
 - `review_log(id, word_id, rating 1-4, reviewed_at)`
 - 删除单词时，在同一个事务里一并删除 `review_state` 和 `review_log`
@@ -62,7 +63,7 @@
 ## 导入导出要点
 
 - 文件路径由前端的系统对话框拿到，传给 Rust 命令；格式按扩展名判断（`.json` 备份，其余按表格）
-- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null }] }`；也接受直接是单词数组。发布前格式可以直接改，不做旧版兼容。不含 `review_log` 和 mp3
+- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null, suspended, flagged }] }`；也接受直接是单词数组。发布前格式可以直接改，不做旧版兼容。不含 `review_log` 和 mp3
 - CSV 导出：UTF-8 带 BOM、CRLF、中文表头。导入：有能认出"单词"列的表头就按表头认列，否则第 1 列单词、第 2 列释义；Tab 分隔自动识别；不是 UTF-8 就按 GBK 解
 - `db::import_entries` 整批一个事务，`INSERT OR IGNORE` 跳过已有单词（不覆盖），文件内重复只保留第一个
 - 导入后由前端逐个调用 `complete_word` 补全，连续失败 3 次就当作没联网，停下来
@@ -85,15 +86,14 @@
 
 ## 待做（大致顺序）
 
-1. 暂停 / 标记单词：暂停的词不进复习队列；难词可以标记；反复忘记的"顽固词"自动提示
-2. 重置某个词的复习进度
-3. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
-4. 单词本 / 标签：按词书或来源分组，只复习某一组
-5. 深色模式（跟随系统）
-6. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-7. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
-8. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-9. 图片（用户暂时不要）
+1. 重置某个词的复习进度
+2. 反向卡片 / 拼写模式：看中文想英文，或听发音拼写
+3. 单词本 / 标签：按词书或来源分组，只复习某一组
+4. 深色模式（跟随系统）
+5. 复习提醒：有到期单词时弹系统通知，或常驻托盘
+6. 间隔随机抖动（fuzz）：避免一次导入的大批单词总在同一天到期；预览和调度分开算，要用确定性的种子
+7. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+8. 图片（用户暂时不要）
 
 ## 常用命令
 

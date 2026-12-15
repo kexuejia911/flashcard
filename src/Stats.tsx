@@ -54,6 +54,7 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
           <div className="seg young" style={{ width: pct(s.young) }} />
           <div className="seg learning" style={{ width: pct(s.learning) }} />
           <div className="seg fresh" style={{ width: pct(s.newWords) }} />
+          <div className="seg suspended" style={{ width: pct(s.suspended) }} />
         </div>
         <div className="legend">
           <span>
@@ -72,6 +73,12 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
             <i className="fresh" />
             没学过 {s.newWords}
           </span>
+          {s.suspended > 0 && (
+            <span>
+              <i className="suspended" />
+              已暂停 {s.suspended}
+            </span>
+          )}
           <span className="muted">
             共 {s.total} 个 · 累计复习 {s.totalReviews} 次
           </span>

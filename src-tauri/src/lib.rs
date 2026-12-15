@@ -209,6 +209,17 @@ fn undo_review(
     })
 }
 
+/// 暂停 / 恢复、加星标 / 取消星标（不传的不改）
+#[tauri::command]
+fn set_word_flags(
+    state: State<'_, AppState>,
+    id: i64,
+    suspended: Option<bool>,
+    flagged: Option<bool>,
+) -> Result<Word, String> {
+    db::set_flags(&*state.conn()?, id, suspended, flagged).map_err(|e| e.to_string())
+}
+
 fn is_ext(path: &str, ext: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -272,6 +283,7 @@ pub fn run() {
             review_queue,
             review_word,
             undo_review,
+            set_word_flags,
             review_stats,
             export_words,
             import_words

@@ -25,6 +25,8 @@ pub struct Entry {
     pub created_at: Option<i64>,
     /// 复习进度；None 表示新词
     pub review: Option<ReviewBackup>,
+    pub suspended: bool,
+    pub flagged: bool,
 }
 
 /// 复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）
@@ -91,6 +93,8 @@ impl From<&Word> for Entry {
                 }),
                 _ => None,
             },
+            suspended: w.suspended,
+            flagged: w.flagged,
         }
     }
 }
@@ -278,6 +282,8 @@ mod tests {
                 interval_days: 5,
                 last_review: 4000,
             }),
+            suspended: reviewed,
+            flagged: !reviewed,
         }
     }
 
@@ -294,6 +300,8 @@ mod tests {
         );
         assert_eq!(r.to_state(), word("apple", true).srs.unwrap());
         assert_eq!(entries[1].review, None);
+        assert!(entries[0].suspended && !entries[0].flagged);
+        assert!(!entries[1].suspended && entries[1].flagged);
     }
 
     #[test]

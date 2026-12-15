@@ -29,6 +29,10 @@ pub struct Word {
     pub due_at: Option<i64>,
     /// 复习调度状态；None 表示新词
     pub srs: Option<SrsState>,
+    /// 已暂停：不进复习队列，进度保留
+    pub suspended: bool,
+    /// 用户加了星标
+    pub flagged: bool,
 }
 
 /// 表结构版本。第一次发布前不写迁移：表结构有变化就直接改下面的建表语句
@@ -52,7 +56,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             example     TEXT    NOT NULL DEFAULT '',
             example_zh  TEXT    NOT NULL DEFAULT '',
             audio_file  TEXT,
-            created_at  INTEGER NOT NULL
+            created_at  INTEGER NOT NULL,
+            suspended   INTEGER NOT NULL DEFAULT 0,
+            flagged     INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE review_state (
             word_id        INTEGER PRIMARY KEY REFERENCES words(id),
@@ -88,7 +94,8 @@ pub fn now_secs() -> i64 {
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
         rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
-        rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step
+        rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step,
+        w.suspended, w.flagged
     FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
 
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
@@ -118,7 +125,27 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         created_at: r.get(5)?,
         due_at,
         srs,
+        suspended: r.get(18)?,
+        flagged: r.get(19)?,
     })
+}
+
+/// 暂停 / 恢复、加星标 / 取消星标；传 None 的不改。返回改完的单词。
+pub fn set_flags(
+    conn: &Connection,
+    id: i64,
+    suspended: Option<bool>,
+    flagged: Option<bool>,
+) -> Result<Word, WordError> {
+    let n = conn.execute(
+        "UPDATE words SET suspended = COALESCE(?2, suspended), flagged = COALESCE(?3, flagged)
+         WHERE id = ?1",
+        params![id, suspended, flagged],
+    )?;
+    if n == 0 {
+        return Err(WordError::NotFound);
+    }
+    get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
 /// 最新添加的排在前面。
@@ -279,7 +306,7 @@ pub fn review_queue(
     new_limit: Option<i64>,
 ) -> rusqlite::Result<Vec<Word>> {
     let mut stmt = conn.prepare(&format!(
-        "{SELECT_WORD} WHERE rs.due_at <= ?1 ORDER BY rs.due_at, w.id"
+        "{SELECT_WORD} WHERE rs.due_at <= ?1 AND w.suspended = 0 ORDER BY rs.due_at, w.id"
     ))?;
     let mut out: Vec<Word> = stmt
         .query_map([until], row_to_word)?
@@ -290,7 +317,8 @@ pub fn review_queue(
         None => -1, // SQLite 里 LIMIT -1 表示不限
     };
     let mut stmt = conn.prepare(&format!(
-        "{SELECT_WORD} WHERE rs.word_id IS NULL ORDER BY w.created_at, w.id LIMIT ?1"
+        "{SELECT_WORD} WHERE rs.word_id IS NULL AND w.suspended = 0
+         ORDER BY w.created_at, w.id LIMIT ?1"
     ))?;
     for w in stmt.query_map([room], row_to_word)? {
         out.push(w?);
@@ -303,6 +331,8 @@ pub fn review_queue(
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
     pub total: i64,
+    /// 已暂停的词；下面四类都不含已暂停的
+    pub suspended: i64,
     /// 还没学过的新词
     pub new_words: i64,
     /// 学习中（还在学习 / 重学步骤里）
@@ -337,18 +367,20 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
 
     conn.query_row(
         "SELECT COUNT(*),
-                COALESCE(SUM(rs.word_id IS NULL), 0),
-                COALESCE(SUM(rs.phase <> 2), 0),
-                COALESCE(SUM(rs.phase = 2 AND rs.interval_days < ?1), 0),
-                COALESCE(SUM(rs.phase = 2 AND rs.interval_days >= ?1), 0)
+                COALESCE(SUM(w.suspended), 0),
+                COALESCE(SUM(w.suspended = 0 AND rs.word_id IS NULL), 0),
+                COALESCE(SUM(w.suspended = 0 AND rs.phase <> 2), 0),
+                COALESCE(SUM(w.suspended = 0 AND rs.phase = 2 AND rs.interval_days < ?1), 0),
+                COALESCE(SUM(w.suspended = 0 AND rs.phase = 2 AND rs.interval_days >= ?1), 0)
          FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id",
         [MASTERED_DAYS],
         |r| {
             s.total = r.get(0)?;
-            s.new_words = r.get(1)?;
-            s.learning = r.get(2)?;
-            s.young = r.get(3)?;
-            s.mastered = r.get(4)?;
+            s.suspended = r.get(1)?;
+            s.new_words = r.get(2)?;
+            s.learning = r.get(3)?;
+            s.young = r.get(4)?;
+            s.mastered = r.get(5)?;
             Ok(())
         },
     )?;
@@ -384,7 +416,9 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
     }
 
     s.forecast = vec![0; 7];
-    let mut stmt = conn.prepare("SELECT due_at FROM review_state")?;
+    let mut stmt = conn.prepare(
+        "SELECT rs.due_at FROM review_state rs JOIN words w ON w.id = rs.word_id WHERE w.suspended = 0",
+    )?;
     for due in stmt.query_map([], |r| r.get::<_, i64>(0))? {
         let i = (day(due?) - today).max(0);
         if i < 7 {
@@ -512,8 +546,9 @@ pub fn import_entries(
     let res = (|| {
         for e in entries {
             let inserted = conn.execute(
-                "INSERT OR IGNORE INTO words (word, pos, note, meaning, example, example_zh, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR IGNORE INTO words
+                    (word, pos, note, meaning, example, example_zh, created_at, suspended, flagged)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     e.word.trim(),
                     e.pos.trim(),
@@ -521,7 +556,9 @@ pub fn import_entries(
                     e.meaning.trim(),
                     e.example.trim(),
                     e.example_zh.trim(),
-                    e.created_at.unwrap_or(now)
+                    e.created_at.unwrap_or(now),
+                    e.suspended,
+                    e.flagged
                 ],
             )?;
             if inserted == 0 {
@@ -795,6 +832,35 @@ mod tests {
         // 没有可撤销的记录时报错，状态不变
         undo_review(&c, w.id, None).unwrap();
         assert!(undo_review(&c, w.id, None).is_err());
+    }
+
+    #[test]
+    fn suspended_words_leave_queue_and_stats() {
+        let c = mem();
+        let a = add_word(&c, "a", "", "").unwrap();
+        let b = add_word(&c, "b", "", "").unwrap();
+        save_review(&c, b.id, &state(1), 500, 3, 100).unwrap();
+        assert_eq!(
+            names(review_queue(&c, 0, 1000, None).unwrap()),
+            vec!["b", "a"]
+        );
+
+        // 暂停：两个都不进队列，统计里单独计数，未来到期也不算
+        let a2 = set_flags(&c, a.id, Some(true), None).unwrap();
+        assert!(a2.suspended && !a2.flagged);
+        set_flags(&c, b.id, Some(true), Some(true)).unwrap();
+        assert!(review_queue(&c, 0, 1000, None).unwrap().is_empty());
+        let s = stats(&c, 1000, 0).unwrap();
+        assert_eq!((s.total, s.suspended, s.new_words, s.young), (2, 2, 0, 0));
+        assert_eq!(s.forecast.iter().sum::<i64>(), 0);
+
+        // 只改星标不影响暂停；恢复后回到队列，进度还在
+        let b2 = set_flags(&c, b.id, None, Some(false)).unwrap();
+        assert!(b2.suspended && !b2.flagged);
+        let b3 = set_flags(&c, b.id, Some(false), None).unwrap();
+        assert_eq!(b3.srs, Some(state(1)));
+        assert_eq!(names(review_queue(&c, 0, 1000, None).unwrap()), vec!["b"]);
+        assert!(set_flags(&c, 999, Some(true), None).is_err());
     }
 
     #[test]

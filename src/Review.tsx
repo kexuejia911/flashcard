@@ -4,10 +4,12 @@ import {
   endOfToday,
   Stats,
   getNewLimit,
+  isLeech,
   playWord,
   reviewQueue,
   reviewStats,
   reviewWord,
+  setWordFlags,
   speak,
   undoReview,
 } from "./api";
@@ -23,11 +25,8 @@ const BUTTONS: { rating: Rating; label: string; className: string }[] = [
 
 const AUTO_PLAY_KEY = "review.autoPlay";
 
-/** 一次评分的记录，撤销用：评分前的单词，以及评分后它是否被放回了本轮队尾 */
-interface Rated {
-  before: Word;
-  requeued: boolean;
-}
+/** 一步操作的记录，撤销用：评分（记下评分前的单词、评分后是否放回了本轮队尾）或暂停 */
+type Rated = { kind: "rate"; before: Word; requeued: boolean } | { kind: "suspend"; before: Word };
 
 export default function Review({ onChanged }: { onChanged: () => void }) {
   const [queue, setQueue] = useState<Word[] | null>(null);
@@ -75,7 +74,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
           return again ? [...rest, updated] : rest;
         });
         if (!again) setDoneCount((n) => n + 1);
-        setHistory((h) => [...h, { before: current, requeued: again }]);
+        setHistory((h) => [...h, { kind: "rate", before: current, requeued: again }]);
         setRevealed(false);
         setTurn((t) => t + 1);
         onChanged();
@@ -88,25 +87,29 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     [current, revealed, busy, onChanged],
   );
 
-  /** 撤销上一次评分：恢复调度状态，这个词回到队首重新作答 */
+  /** 撤销上一步（评分或暂停）：恢复原状，这个词回到队首重新作答 */
   const undo = useCallback(async () => {
     const last = history[history.length - 1];
     if (!last || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const restored = await undoReview(last.before);
+      const restored =
+        last.kind === "rate"
+          ? await undoReview(last.before)
+          : await setWordFlags(last.before.id, { suspended: false });
+      const requeued = last.kind === "rate" && last.requeued;
       setHistory((h) => h.slice(0, -1));
       setQueue((q) => {
         let rest = q ?? [];
         // 评分后被放回队尾的那份要拿掉，不然会出现两次
-        if (last.requeued) {
+        if (requeued) {
           const i = rest.findIndex((x) => x.id === restored.id);
           if (i >= 0) rest = [...rest.slice(0, i), ...rest.slice(i + 1)];
         }
         return [restored, ...rest];
       });
-      if (!last.requeued) setDoneCount((n) => n - 1);
+      if (last.kind === "rate" && !last.requeued) setDoneCount((n) => n - 1);
       setRevealed(false);
       setTurn((t) => t + 1);
       onChanged();
@@ -117,7 +120,38 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
     }
   }, [history, busy, onChanged]);
 
-  // 键盘：空格/回车 翻面，1-4 评分，R 重听单词，E 朗读例句，Ctrl+Z 撤销
+  /** 星标 / 取消星标当前词，不影响复习 */
+  const toggleFlag = useCallback(async () => {
+    if (!current) return;
+    try {
+      const updated = await setWordFlags(current.id, { flagged: !current.flagged });
+      setQueue((q) => (q ?? []).map((x) => (x.id === updated.id ? { ...x, flagged: updated.flagged } : x)));
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    }
+  }, [current, onChanged]);
+
+  /** 暂停当前词：从这一轮里拿掉，以后也不再出现（可撤销，或在单词页恢复） */
+  const suspend = useCallback(async () => {
+    if (!current || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await setWordFlags(current.id, { suspended: true });
+      setQueue((q) => (q ?? []).filter((x) => x.id !== current.id));
+      setHistory((h) => [...h, { kind: "suspend", before: current }]);
+      setRevealed(false);
+      setTurn((t) => t + 1);
+      onChanged();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [current, busy, onChanged]);
+
+  // 键盘：空格/回车 翻面，1-4 评分，R 重听单词，E 朗读例句，M 星标，S 暂停，Ctrl+Z 撤销
   const handler = useRef<(e: KeyboardEvent) => void>(() => {});
   handler.current = (e: KeyboardEvent) => {
     if (e.repeat) return;
@@ -126,7 +160,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       undo();
       return;
     }
-    if (!current) return;
+    if (!current || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === " " || e.key === "Enter") {
       e.preventDefault();
       if (!revealed) setRevealed(true);
@@ -136,6 +170,10 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       playWord(current);
     } else if ((e.key === "e" || e.key === "E") && revealed && current.example) {
       speak(current.example);
+    } else if (e.key === "m" || e.key === "M") {
+      toggleFlag();
+    } else if (e.key === "s" || e.key === "S") {
+      suspend();
     }
   };
   useEffect(() => {
@@ -176,7 +214,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
         {stats && stats.forecast[1] > 0 && <p className="hint">明天有 {stats.forecast[1]} 个单词要复习。</p>}
         {history.length > 0 && (
           <button className="ghost" disabled={busy} onClick={undo}>
-            撤销上一次评分 <kbd>Ctrl+Z</kbd>
+            撤销上一步 <kbd>Ctrl+Z</kbd>
           </button>
         )}
       </div>
@@ -194,7 +232,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
           <button
             className="ghost small"
             disabled={history.length === 0 || busy}
-            title="撤销上一次评分（Ctrl+Z）"
+            title="撤销上一步（Ctrl+Z）"
             onClick={undo}
           >
             撤销
@@ -207,8 +245,22 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
       </div>
 
       <div className="card">
-        <div className="card-status">
-          <CardStatus w={w} />
+        <div className="card-top">
+          <div className="card-status">
+            <CardStatus w={w} />
+          </div>
+          <div className="card-actions">
+            <button
+              className={w.flagged ? "star on" : "star"}
+              title={w.flagged ? "取消星标（M）" : "加星标（M）"}
+              onClick={toggleFlag}
+            >
+              {w.flagged ? "★" : "☆"}
+            </button>
+            <button className="ghost small" title="暂停这个词：以后不再出现在复习里（S）" onClick={suspend}>
+              暂停
+            </button>
+          </div>
         </div>
         <div className="card-word">{w.word}</div>
         <button className="play big-play" title="重听（R）" onClick={() => playWord(w)}>
@@ -236,6 +288,11 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
               </div>
             )}
             {w.note && <div className="card-note">备注：{w.note}</div>}
+            {isLeech(w) && (
+              <div className="card-leech">
+                这个词已经忘了 {w.srs?.lapses} 次。可以在「单词」页给它加个备注、换个好记的例句，或者先暂停。
+              </div>
+            )}
             {!w.meaning && !w.pos && !w.example && !w.note && (
               <div className="card-empty">（还没有释义和例句，可以在「单词」页点「联网补全」）</div>
             )}

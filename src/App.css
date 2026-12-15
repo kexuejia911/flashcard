@@ -806,6 +806,11 @@ textarea:focus {
   background: #d1d5db;
 }
 
+.seg.suspended,
+.legend i.suspended {
+  background: repeating-linear-gradient(45deg, #e5e7eb 0 4px, #f3f4f6 4px 8px);
+}
+
 .legend {
   margin-top: 8px;
   display: flex;
@@ -1075,4 +1080,61 @@ button.small {
   border-radius: 8px;
   background: #fff;
   color: #1f2328;
+}
+
+/* ---------- 星标 / 暂停 / 顽固词 ---------- */
+
+button.star {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  font-size: 18px;
+  line-height: 1;
+  color: #d1d5db;
+  cursor: pointer;
+}
+
+button.star:hover:not(:disabled) {
+  background: none;
+  color: #f59e0b;
+}
+
+button.star.on {
+  color: #f59e0b;
+}
+
+.tag.leech {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.word-list li.suspended {
+  opacity: 0.55;
+}
+
+.word-list li.suspended:hover {
+  opacity: 0.85;
+}
+
+.card-top {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-leech {
+  margin-top: 14px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 13px;
 }
