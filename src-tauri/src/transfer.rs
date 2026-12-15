@@ -270,6 +270,7 @@ mod tests {
             example: "He said \"apple\".".into(),
             example_zh: "他说“苹果”。".into(),
             audio_file: Some("1.mp3".into()),
+            customized: false,
             created_at: 100,
             due_at: reviewed.then_some(5000),
             srs: reviewed.then_some(SrsState {

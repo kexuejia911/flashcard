@@ -20,7 +20,7 @@
 
 - **框架**：Tauri 2（Rust 后端 + WebView2 前端）
 - **前端**：TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`
-- **存储**：SQLite，Rust 侧 `rusqlite`（bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<单词id>.mp3`
+- **存储**：SQLite，Rust 侧 `rusqlite`（bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<词典缓存id>.mp3`
 - **网络**：Rust 侧 `reqwest`，只用于下载发音和查词典
 - **包管理**：pnpm
 
@@ -31,7 +31,7 @@
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / reset_word_content / delete_word / complete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
 - `src/App.tsx`：顶栏和「复习 / 单词 / 统计」标签切换（启动默认进复习页）；`useAutoZoom` 在窗口大于 1100×820 时用 webview `setZoom` 整体放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）。宽窗口下单词列表、统计页用两列
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索、按状态筛选和排序（选择存在 localStorage `words.filter` / `words.sort`）
@@ -41,11 +41,12 @@
 
 ## 数据模型
 
-- `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at, meaning, example, example_zh, suspended, flagged)`
+- `dict_cache(id, word UNIQUE NOCASE, pos, meaning, example, example_zh, audio_file, updated_at)`：词典缓存，按单词一条，**删单词时不删**（mp3 也留着），再加同一个词直接用、不联网。以后预装词库也是往这张表里塞
+- `words(id, word UNIQUE NOCASE, note, pos, meaning, example, example_zh, created_at, suspended, flagged)`：pos / meaning / example / example_zh 是**用户改过的内容**，NULL 表示用缓存（查询时 `COALESCE(w.x, c.x, '')`，`Word.customized` 表示有没有改过）。保存编辑时和编辑前的缓存内容一样的字段存 NULL（`db::save_custom`），所以没动过的字段始终跟着缓存
 - `suspended` 暂停：不进复习队列、不算进统计的四类和到期预测（统计里单独计数），进度保留；`flagged` 星标，只用于筛选。顽固词不存库，前端按 `lapses >= 4`（`LEECH_LAPSES`）现算
 - `review_state(word_id PK, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：没有行就是新词。`phase` 1 学习中 / 2 复习 / 3 重新学习
 - `review_log(id, word_id, rating 1-4, reviewed_at)`
-- 删除单词时，在同一个事务里一并删除 `review_state` 和 `review_log`
+- 删除单词时，在同一个事务里一并删除 `review_state` 和 `review_log`；`dict_cache` 和 mp3 不删
 - **第一次发布前不写迁移**（用户决定）：表结构有变化就直接改 `db::init_schema` 里的建表语句，`SCHEMA_VERSION` 保持 1。本地旧库：先导出 JSON 备份，删掉 `flashcard.db`，重启后再导入（复习日志会丢）。发布之后再按 `PRAGMA user_version` 加迁移
 
 ## 外部接口（都是有道网页版的非官方接口）
@@ -56,8 +57,9 @@
   - 释义取 `ec.word.trs[]`（`pos` + `tran`）：每个词性一行，最多 3 个义项；去掉"："后面的解释；跳过 `pos` 为"【名】"的人名、地名条目
   - 例句取 `blng_sents_part.sentence-pair[]` 里最短的一句（`sentence` / `sentence-translation`）
 - dictionaryapi.dev 的音频链接已失效（返回 403/404），**不要再用**
-- 自动内容**只填空着的字段**（`db::fill_dict`），不覆盖用户手动填的内容
-- `update_word` 里如果拼写变了（忽略大小写）：删掉旧 mp3；这次没被手动改过的释义 / 例句清空；然后重新 `complete()`
+- `complete()` 先看缓存：缓存里有发音、释义、例句就**不联网**；缺什么才查什么，结果写进缓存（`db::fill_dict` 只填缓存里空着的字段），用户的修改不受影响
+- `update_word` 里如果拼写变了（忽略大小写）：没改过的字段自动换成新拼写的缓存内容，再 `complete()` 补新词的缓存；旧词的缓存和 mp3 保留
+- 导入时文件里的内容先补进缓存的空字段，和缓存不一样的才存成用户修改
 - 联网失败不能影响添加或编辑，最多只是字段空着
 
 ## 导入导出要点

@@ -15,6 +15,7 @@ import {
   listWords,
   matchesQuery,
   playWord,
+  resetWordContent,
   setWordFlags,
   speak,
   updateWord,
@@ -200,6 +201,13 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     }
   }
 
+  async function onReset(id: number) {
+    const updated = await resetWordContent(id); // 出错时抛给编辑框显示
+    replace(updated);
+    setEditingId(null);
+    setMessage({ text: `「${updated.word}」已恢复成词典内容` });
+  }
+
   /** 逐个联网补全（导入后用）；连续失败 3 次就当作没联网，停下 */
   async function runBatch(ids: number[]) {
     batchCancel.current = false;
@@ -370,6 +378,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                 key={w.id}
                 word={w}
                 onSave={(fields) => onSave(w.id, fields)}
+                onReset={() => onReset(w.id)}
                 onCancel={() => setEditingId(null)}
               />
             ) : (
@@ -399,6 +408,11 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     <span className={w.audioFile ? "tag real" : "tag tts"}>
                       {w.audioFile ? "真人" : "系统语音"}
                     </span>
+                    {w.customized && (
+                      <span className="tag edited" title="释义或例句是自己改过的">
+                        已改
+                      </span>
+                    )}
                     {isLeech(w) && (
                       <span className="tag leech" title={`已经忘了 ${w.srs?.lapses} 次，试试加个备注或换个例句`}>
                         顽固词
@@ -462,10 +476,12 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
 function EditRow({
   word: w,
   onSave,
+  onReset,
   onCancel,
 }: {
   word: Word;
   onSave: (fields: WordFields) => Promise<void>;
+  onReset: () => Promise<void>;
   onCancel: () => void;
 }) {
   const [f, setF] = useState<WordFields>({
@@ -488,6 +504,18 @@ function EditRow({
     setError(null);
     try {
       await onSave(f);
+    } catch (err) {
+      setError(String(err));
+      setSaving(false);
+    }
+  }
+
+  async function reset() {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onReset();
     } catch (err) {
       setError(String(err));
       setSaving(false);
@@ -525,6 +553,17 @@ function EditRow({
           <button type="button" className="ghost" onClick={onCancel}>
             取消
           </button>
+          {w.customized && (
+            <button
+              type="button"
+              className="ghost"
+              disabled={saving}
+              title="丢掉自己改过的词性、释义、例句，换回词典里的"
+              onClick={reset}
+            >
+              恢复词典内容
+            </button>
+          )}
         </div>
         <label>
           中文释义
@@ -543,7 +582,8 @@ function EditRow({
           <input value={f.note} onChange={set("note")} />
         </label>
         <p className="edit-hint">
-          Ctrl+回车 保存 · Esc 取消 · 改了单词拼写时，没手动改过的释义和例句会按新单词重新获取
+          Ctrl+回车 保存 · Esc 取消 · 自己改的内容单独保存，不影响词典缓存 ·
+          改了单词拼写时，没改过的释义和例句会换成新单词的
         </p>
         {error && <p className="msg error">{error}</p>}
       </form>

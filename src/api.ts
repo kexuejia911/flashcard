@@ -23,6 +23,8 @@ export interface Word {
   suspended: boolean;
   /** 加了星标 */
   flagged: boolean;
+  /** 词性 / 释义 / 例句里有自己改过的（不是词典原样） */
+  customized: boolean;
 }
 
 export type Phase = "learning" | "review" | "relearning";
@@ -194,6 +196,9 @@ export const importWords = (path: string) => invoke<ImportResult>("import_words"
 
 /** 联网补全缺的发音 / 释义 / 例句 */
 export const completeWord = (id: number) => invoke<Word>("complete_word", { id });
+
+/** 丢掉自己改过的词性 / 释义 / 例句，恢复成词典内容 */
+export const resetWordContent = (id: number) => invoke<Word>("reset_word_content", { id });
 
 /** 是否还有可以联网补全的内容 */
 export const isIncomplete = (w: Word) => !w.audioFile || !w.meaning || !w.example;

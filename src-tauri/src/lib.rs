@@ -29,28 +29,32 @@ fn get(conn: &Connection, id: i64) -> Result<Word, String> {
         .ok_or_else(|| "单词不存在".to_string())
 }
 
-/// 联网补全单词缺的内容：真人发音、中文释义、例句（只补空着的，不覆盖已有内容）。
-/// 全部失败且什么都没补上时返回 Err（通常是没联网）。
+/// 联网补全单词缺的内容：真人发音、中文释义、例句。查到的存进词典缓存（只补空着的），
+/// 缓存里已经齐全就不联网。全部失败且什么都没补上时返回 Err（通常是没联网）。
 async fn complete(state: &AppState, w: &Word) -> Result<Word, String> {
+    let cache = db::cache_entry(&*state.conn()?, &w.word)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let mut errors = Vec::new();
 
-    if w.audio_file.is_none() {
+    if cache.audio_file.is_none() {
         match audio::download(&state.http, &w.word).await {
             Ok(Some(bytes)) => {
-                let name = format!("{}.mp3", w.id);
+                let conn = state.conn()?;
+                let cache_id = db::ensure_cache(&conn, &w.word).map_err(|e| e.to_string())?;
+                let name = format!("{cache_id}.mp3");
                 std::fs::write(state.audio_dir.join(&name), bytes).map_err(|e| e.to_string())?;
-                db::set_audio_file(&*state.conn()?, w.id, Some(&name))
-                    .map_err(|e| e.to_string())?;
+                db::set_audio_file(&conn, &w.word, Some(&name)).map_err(|e| e.to_string())?;
             }
             Ok(None) => {}
             Err(e) => errors.push(format!("发音：{e}")),
         }
     }
 
-    if w.meaning.is_empty() || w.example.is_empty() {
+    if cache.meaning.is_empty() || cache.example.is_empty() {
         match dict::lookup(&state.http, &w.word).await {
             Ok(Some(info)) => {
-                db::fill_dict(&*state.conn()?, w.id, &info).map_err(|e| e.to_string())?
+                db::fill_dict(&*state.conn()?, &w.word, &info).map_err(|e| e.to_string())?
             }
             Ok(None) => {}
             Err(e) => errors.push(format!("释义：{e}")),
@@ -69,7 +73,7 @@ fn list_words(state: State<'_, AppState>) -> Result<Vec<Word>, String> {
     db::list_words(&*state.conn()?).map_err(|e| e.to_string())
 }
 
-/// 添加单词；联网时自动补全词性、释义、例句、发音，失败不影响添加。
+/// 添加单词；词典缓存里有就直接用，没有再联网补全词性、释义、例句、发音，失败不影响添加。
 #[tauri::command]
 async fn add_word(state: State<'_, AppState>, word: String, note: String) -> Result<Word, String> {
     let w = {
@@ -79,8 +83,7 @@ async fn add_word(state: State<'_, AppState>, word: String, note: String) -> Res
     Ok(complete(&state, &w).await.unwrap_or(w))
 }
 
-/// 修改单词；复习进度保留。
-/// 拼写变了（忽略大小写）时：旧发音作废；这次没被手动改过的释义 / 例句也作废；然后联网补全。
+/// 修改单词；复习进度保留。拼写变了（忽略大小写）时，新拼写的词典内容不在缓存里就联网补全。
 #[tauri::command]
 async fn update_word(
     state: State<'_, AppState>,
@@ -94,38 +97,13 @@ async fn update_word(
     if before.word.to_lowercase() == after.word.to_lowercase() {
         return Ok(after);
     }
-
-    if let Some(file) = &before.audio_file {
-        let _ = std::fs::remove_file(state.audio_dir.join(file));
-        db::set_audio_file(&*state.conn()?, id, None).map_err(|e| e.to_string())?;
-    }
-    let stale_meaning = after.meaning == before.meaning;
-    let stale_example = after.example == before.example && after.example_zh == before.example_zh;
-    if stale_meaning || stale_example {
-        let cleared = db::WordFields {
-            word: after.word.clone(),
-            pos: after.pos.clone(),
-            note: after.note.clone(),
-            meaning: if stale_meaning {
-                String::new()
-            } else {
-                after.meaning.clone()
-            },
-            example: if stale_example {
-                String::new()
-            } else {
-                after.example.clone()
-            },
-            example_zh: if stale_example {
-                String::new()
-            } else {
-                after.example_zh.clone()
-            },
-        };
-        db::update_word(&*state.conn()?, id, &cleared).map_err(|e| e.to_string())?;
-    }
-    let after = get(&*state.conn()?, id)?;
     Ok(complete(&state, &after).await.unwrap_or(after))
+}
+
+/// 丢掉用户改过的词性 / 释义 / 例句，恢复成词典内容。
+#[tauri::command]
+fn reset_word_content(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
+    db::reset_custom(&*state.conn()?, id).map_err(|e| e.to_string())
 }
 
 /// 手动联网补全（例如添加时没联网，或老单词还没有释义 / 例句）。
@@ -148,12 +126,10 @@ fn get_audio(state: State<'_, AppState>, id: i64) -> Result<Response, String> {
     Ok(Response::new(bytes))
 }
 
+/// 删除单词和它的复习记录、用户修改。词典缓存和发音文件保留。
 #[tauri::command]
 fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    let deleted = db::delete_word(&*state.conn()?, id).map_err(|e| e.to_string())?;
-    if let Some(file) = deleted.and_then(|w| w.audio_file) {
-        let _ = std::fs::remove_file(state.audio_dir.join(file));
-    }
+    db::delete_word(&*state.conn()?, id).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -277,6 +253,7 @@ pub fn run() {
             list_words,
             add_word,
             update_word,
+            reset_word_content,
             complete_word,
             get_audio,
             delete_word,

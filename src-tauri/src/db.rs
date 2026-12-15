@@ -1,4 +1,8 @@
 //! 单词与复习数据的 SQLite 存储。所有函数只依赖 `&Connection`，方便用内存数据库做单测。
+//!
+//! 词典内容（词性、释义、例句、发音）存在 `dict_cache`，按单词（忽略大小写）一条，删单词时不删，
+//! 以后再加同一个词就不用再联网查。`words` 里的 pos / meaning / example / example_zh 是用户自己改的内容，
+//! NULL 表示没改过、直接用缓存里的。
 
 use crate::dict::DictInfo;
 use crate::srs::{Phase, SrsState};
@@ -25,6 +29,8 @@ pub struct Word {
     pub audio_file: Option<String>,
     /// 创建时间，Unix 秒
     pub created_at: i64,
+    /// 词性 / 释义 / 例句里有用户自己改过的（不是词典缓存的原样）
+    pub customized: bool,
     /// 下次复习时间，Unix 秒；None 表示还没复习过的新词
     pub due_at: Option<i64>,
     /// 复习调度状态；None 表示新词
@@ -47,15 +53,25 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     conn.execute_batch(
         "BEGIN;
-        CREATE TABLE words (
+        CREATE TABLE dict_cache (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             word        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
             pos         TEXT    NOT NULL DEFAULT '',
-            note        TEXT    NOT NULL DEFAULT '',
             meaning     TEXT    NOT NULL DEFAULT '',
             example     TEXT    NOT NULL DEFAULT '',
             example_zh  TEXT    NOT NULL DEFAULT '',
-            audio_file  TEXT,
+            audio_file  TEXT,     -- audio/ 下的 mp3 文件名，按缓存 id 命名
+            updated_at  INTEGER NOT NULL
+        );
+        CREATE TABLE words (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            word        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+            note        TEXT    NOT NULL DEFAULT '',
+            -- 用户改过的内容，NULL 表示用 dict_cache 里的
+            pos         TEXT,
+            meaning     TEXT,
+            example     TEXT,
+            example_zh  TEXT,
             created_at  INTEGER NOT NULL,
             suspended   INTEGER NOT NULL DEFAULT 0,
             flagged     INTEGER NOT NULL DEFAULT 0
@@ -92,11 +108,14 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, w.audio_file, w.created_at,
-        rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
-        rs.last_review, w.meaning, w.example, w.example_zh, rs.phase, rs.step,
-        w.suspended, w.flagged
-    FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id";
+const SELECT_WORD: &str = "SELECT w.id, w.word, COALESCE(w.pos, c.pos, ''), w.note, c.audio_file,
+        w.created_at, rs.due_at, rs.reps, rs.lapses, rs.stability, rs.difficulty, rs.interval_days,
+        rs.last_review, COALESCE(w.meaning, c.meaning, ''), COALESCE(w.example, c.example, ''),
+        COALESCE(w.example_zh, c.example_zh, ''), rs.phase, rs.step, w.suspended, w.flagged,
+        (w.pos IS NOT NULL OR w.meaning IS NOT NULL OR w.example IS NOT NULL OR w.example_zh IS NOT NULL)
+    FROM words w
+    LEFT JOIN review_state rs ON rs.word_id = w.id
+    LEFT JOIN dict_cache c ON c.word = w.word";
 
 fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
     let due_at: Option<i64> = r.get(6)?;
@@ -123,6 +142,7 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         example_zh: r.get(15)?,
         audio_file: r.get(4)?,
         created_at: r.get(5)?,
+        customized: r.get(20)?,
         due_at,
         srs,
         suspended: r.get(18)?,
@@ -201,7 +221,7 @@ pub fn add_word(conn: &Connection, word: &str, pos: &str, note: &str) -> Result<
         return Err(WordError::Empty);
     }
     conn.execute(
-        "INSERT INTO words (word, pos, note, created_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO words (word, pos, note, created_at) VALUES (?1, NULLIF(?2, ''), ?3, ?4)",
         params![word, pos.trim(), note.trim(), now_secs()],
     )?;
     let id = conn.last_insert_rowid();
@@ -220,7 +240,106 @@ pub struct WordFields {
     pub example_zh: String,
 }
 
-/// 修改单词的各个文本字段。复习进度和发音文件不在这里处理。
+/// 词典缓存里的一条
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CacheEntry {
+    pub id: i64,
+    pub pos: String,
+    pub meaning: String,
+    pub example: String,
+    pub example_zh: String,
+    pub audio_file: Option<String>,
+}
+
+pub fn cache_entry(conn: &Connection, word: &str) -> rusqlite::Result<Option<CacheEntry>> {
+    conn.query_row(
+        "SELECT id, pos, meaning, example, example_zh, audio_file FROM dict_cache WHERE word = ?1",
+        [word.trim()],
+        |r| {
+            Ok(CacheEntry {
+                id: r.get(0)?,
+                pos: r.get(1)?,
+                meaning: r.get(2)?,
+                example: r.get(3)?,
+                example_zh: r.get(4)?,
+                audio_file: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// 确保缓存里有这个词（没有就建一条空的），返回缓存 id。
+pub fn ensure_cache(conn: &Connection, word: &str) -> rusqlite::Result<i64> {
+    let word = word.trim();
+    conn.execute(
+        "INSERT OR IGNORE INTO dict_cache (word, updated_at) VALUES (?1, ?2)",
+        params![word, now_secs()],
+    )?;
+    conn.query_row("SELECT id FROM dict_cache WHERE word = ?1", [word], |r| {
+        r.get(0)
+    })
+}
+
+/// 用词典结果填充缓存里"还空着"的字段，已有的不覆盖。
+pub fn fill_dict(conn: &Connection, word: &str, d: &DictInfo) -> rusqlite::Result<()> {
+    ensure_cache(conn, word)?;
+    conn.execute(
+        "UPDATE dict_cache SET
+            pos        = CASE WHEN pos = '' THEN ?1 ELSE pos END,
+            meaning    = CASE WHEN meaning = '' THEN ?2 ELSE meaning END,
+            example_zh = CASE WHEN example = '' THEN ?4 ELSE example_zh END,
+            example    = CASE WHEN example = '' THEN ?3 ELSE example END,
+            updated_at = ?5
+         WHERE word = ?6",
+        params![
+            d.pos.trim(),
+            d.meaning.trim(),
+            d.example.trim(),
+            d.example_zh.trim(),
+            now_secs(),
+            word.trim()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn set_audio_file(conn: &Connection, word: &str, file: Option<&str>) -> rusqlite::Result<()> {
+    ensure_cache(conn, word)?;
+    conn.execute(
+        "UPDATE dict_cache SET audio_file = ?1, updated_at = ?2 WHERE word = ?3",
+        params![file, now_secs(), word.trim()],
+    )?;
+    Ok(())
+}
+
+/// 把编辑框里的内容存成"用户改过的内容"：和 `base`（编辑前显示的词典内容）一样的字段存 NULL，
+/// 这样没动过的字段继续跟着词典缓存走。
+fn save_custom(
+    conn: &Connection,
+    id: i64,
+    f: &WordFields,
+    base: &CacheEntry,
+) -> rusqlite::Result<()> {
+    let custom = |v: &str, auto: &str| {
+        let v = v.trim();
+        (v != auto).then(|| v.to_string())
+    };
+    conn.execute(
+        "UPDATE words SET pos = ?1, meaning = ?2, example = ?3, example_zh = ?4 WHERE id = ?5",
+        params![
+            custom(&f.pos, &base.pos),
+            custom(&f.meaning, &base.meaning),
+            custom(&f.example, &base.example),
+            custom(&f.example_zh, &base.example_zh),
+            id
+        ],
+    )?;
+    Ok(())
+}
+
+/// 修改单词。复习进度不变。词性 / 释义 / 例句只把和词典内容不一样的存为用户的修改。
+/// 拼写变了时，没改过的字段自动换成新拼写的词典内容（新词还没缓存的话由调用方联网补全）。
 /// 返回 (修改前, 修改后)，调用方可据此判断拼写是否变了。
 pub fn update_word(conn: &Connection, id: i64, f: &WordFields) -> Result<(Word, Word), WordError> {
     let word = f.word.trim();
@@ -228,46 +347,39 @@ pub fn update_word(conn: &Connection, id: i64, f: &WordFields) -> Result<(Word, 
         return Err(WordError::Empty);
     }
     let before = get_word(conn, id)?.ok_or(WordError::NotFound)?;
-    conn.execute(
-        "UPDATE words SET word = ?1, pos = ?2, note = ?3, meaning = ?4, example = ?5, example_zh = ?6
-         WHERE id = ?7",
-        params![
-            word,
-            f.pos.trim(),
-            f.note.trim(),
-            f.meaning.trim(),
-            f.example.trim(),
-            f.example_zh.trim(),
-            id
-        ],
-    )?;
+    let base = cache_entry(conn, &before.word)?.unwrap_or_default();
+    conn.execute_batch("BEGIN")?;
+    let res = (|| {
+        conn.execute(
+            "UPDATE words SET word = ?1, note = ?2 WHERE id = ?3",
+            params![word, f.note.trim(), id],
+        )?;
+        save_custom(conn, id, f, &base)
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e.into());
+        }
+    }
     let after = get_word(conn, id)?.ok_or(WordError::NotFound)?;
     Ok((before, after))
 }
 
-/// 用词典结果填充"还空着"的字段（词性 / 释义 / 例句），不覆盖用户已填的内容。
-pub fn fill_dict(conn: &Connection, id: i64, d: &DictInfo) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE words SET
-            pos        = CASE WHEN pos = '' THEN ?1 ELSE pos END,
-            meaning    = CASE WHEN meaning = '' THEN ?2 ELSE meaning END,
-            example    = CASE WHEN example = '' THEN ?3 ELSE example END,
-            example_zh = CASE WHEN example = '' THEN ?4 ELSE example_zh END
-         WHERE id = ?5",
-        params![d.pos, d.meaning, d.example, d.example_zh, id],
+/// 丢掉用户对词性 / 释义 / 例句的修改，恢复成词典内容。
+pub fn reset_custom(conn: &Connection, id: i64) -> Result<Word, WordError> {
+    let n = conn.execute(
+        "UPDATE words SET pos = NULL, meaning = NULL, example = NULL, example_zh = NULL WHERE id = ?1",
+        [id],
     )?;
-    Ok(())
+    if n == 0 {
+        return Err(WordError::NotFound);
+    }
+    get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
-pub fn set_audio_file(conn: &Connection, id: i64, file: Option<&str>) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE words SET audio_file = ?1 WHERE id = ?2",
-        params![file, id],
-    )?;
-    Ok(())
-}
-
-/// 删除单词及其复习记录，返回被删除的单词（调用方据此删掉对应的音频文件）。
+/// 删除单词及其复习记录，返回被删除的单词。词典缓存和发音文件保留，下次再加这个词不用联网。
 pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
     let w = get_word(conn, id)?;
     if w.is_some() {
@@ -546,16 +658,11 @@ pub fn import_entries(
     let res = (|| {
         for e in entries {
             let inserted = conn.execute(
-                "INSERT OR IGNORE INTO words
-                    (word, pos, note, meaning, example, example_zh, created_at, suspended, flagged)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT OR IGNORE INTO words (word, note, created_at, suspended, flagged)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     e.word.trim(),
-                    e.pos.trim(),
                     e.note.trim(),
-                    e.meaning.trim(),
-                    e.example.trim(),
-                    e.example_zh.trim(),
                     e.created_at.unwrap_or(now),
                     e.suspended,
                     e.flagged
@@ -566,6 +673,32 @@ pub fn import_entries(
                 continue;
             }
             let id = conn.last_insert_rowid();
+            // 文件里的内容先补进词典缓存的空字段；和缓存不一样的才算用户改过的
+            let content = DictInfo {
+                pos: e.pos.clone(),
+                meaning: e.meaning.clone(),
+                example: e.example.clone(),
+                example_zh: e.example_zh.clone(),
+            };
+            fill_dict(conn, &e.word, &content)?;
+            let base = cache_entry(conn, &e.word)?.unwrap_or_default();
+            // 文件里空着的字段（比如表格只有两列）不算改过
+            let or_base = |v: &str, auto: &str| {
+                if v.trim().is_empty() {
+                    auto.to_string()
+                } else {
+                    v.to_string()
+                }
+            };
+            let fields = WordFields {
+                word: e.word.clone(),
+                note: String::new(),
+                pos: or_base(&e.pos, &base.pos),
+                meaning: or_base(&e.meaning, &base.meaning),
+                example: or_base(&e.example, &base.example),
+                example_zh: or_base(&e.example_zh, &base.example_zh),
+            };
+            save_custom(conn, id, &fields, &base)?;
             result.added += 1;
             result.added_ids.push(id);
             if let Some(r) = &e.review {
@@ -700,6 +833,7 @@ mod tests {
             ("苹果", "I ate an apple.")
         );
         assert_eq!(after.example_zh, "我吃了个苹果。");
+        assert!(after.customized);
         assert_eq!(after.due_at, Some(999));
         assert_eq!(after.srs, Some(state(5)));
 
@@ -707,6 +841,11 @@ mod tests {
             word: word.into(),
             ..Default::default()
         };
+        assert_eq!(
+            reset_custom(&c, w.id).unwrap().meaning,
+            "",
+            "恢复后用词典缓存（这里没有缓存）"
+        );
         // 只改大小写自己不算重复
         assert_eq!(
             update_word(&c, w.id, &named("Apple")).unwrap().1.word,
@@ -723,45 +862,132 @@ mod tests {
         );
     }
 
-    #[test]
-    fn fill_dict_only_fills_empty_fields() {
-        let c = mem();
-        let w = add_word(&c, "run", "", "").unwrap();
-        let d = DictInfo {
-            pos: "v. n.".into(),
-            meaning: "v. 跑".into(),
-            example: "I run.".into(),
-            example_zh: "我跑。".into(),
-        };
-        fill_dict(&c, w.id, &d).unwrap();
-        let got = get_word(&c, w.id).unwrap().unwrap();
-        assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v. n.", "v. 跑"));
-        assert_eq!(
-            (got.example.as_str(), got.example_zh.as_str()),
-            ("I run.", "我跑。")
-        );
-
-        // 用户改过的内容不会被覆盖
-        let mine = add_word(&c, "walk", "v.", "").unwrap();
-        c.execute("UPDATE words SET meaning = '走' WHERE id = ?1", [mine.id])
-            .unwrap();
-        fill_dict(&c, mine.id, &d).unwrap();
-        let got = get_word(&c, mine.id).unwrap().unwrap();
-        assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v.", "走"));
-        assert_eq!(got.example, "I run.");
+    fn dict(meaning: &str, example: &str) -> DictInfo {
+        DictInfo {
+            pos: "v.".into(),
+            meaning: meaning.into(),
+            example: example.into(),
+            example_zh: format!("{example}（译）"),
+        }
     }
 
     #[test]
-    fn audio_file_roundtrip() {
+    fn fill_dict_only_fills_empty_cache_fields() {
+        let c = mem();
+        let w = add_word(&c, "run", "", "").unwrap();
+        fill_dict(&c, "Run", &dict("v. 跑", "I run.")).unwrap();
+        let got = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!((got.pos.as_str(), got.meaning.as_str()), ("v.", "v. 跑"));
+        assert_eq!(
+            (got.example.as_str(), got.example_zh.as_str()),
+            ("I run.", "I run.（译）")
+        );
+        assert!(!got.customized);
+
+        // 缓存里已有的不覆盖；只补空着的
+        c.execute("UPDATE dict_cache SET example = '', example_zh = ''", [])
+            .unwrap();
+        fill_dict(&c, "run", &dict("别的", "We run.")).unwrap();
+        let got = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!(
+            (got.meaning.as_str(), got.example.as_str()),
+            ("v. 跑", "We run.")
+        );
+        assert_eq!(got.example_zh, "We run.（译）");
+    }
+
+    #[test]
+    fn audio_file_lives_in_cache() {
         let c = mem();
         let w = add_word(&c, "hello", "", "").unwrap();
-        set_audio_file(&c, w.id, Some("1.mp3")).unwrap();
+        set_audio_file(&c, "HELLO", Some("1.mp3")).unwrap();
         assert_eq!(
             get_word(&c, w.id).unwrap().unwrap().audio_file.as_deref(),
             Some("1.mp3")
         );
-        set_audio_file(&c, w.id, None).unwrap();
+        assert_eq!(
+            ensure_cache(&c, "hello").unwrap(),
+            cache_entry(&c, "hello").unwrap().unwrap().id
+        );
+        set_audio_file(&c, "hello", None).unwrap();
         assert_eq!(get_word(&c, w.id).unwrap().unwrap().audio_file, None);
+    }
+
+    #[test]
+    fn delete_keeps_cache_and_readd_reuses_it() {
+        let c = mem();
+        let w = add_word(&c, "cat", "", "").unwrap();
+        fill_dict(&c, "cat", &dict("n. 猫", "A cat.")).unwrap();
+        set_audio_file(&c, "cat", Some("7.mp3")).unwrap();
+        delete_word(&c, w.id).unwrap();
+
+        let again = add_word(&c, "Cat", "", "备注").unwrap();
+        assert_eq!(
+            (
+                again.meaning.as_str(),
+                again.example.as_str(),
+                again.audio_file.as_deref()
+            ),
+            ("n. 猫", "A cat.", Some("7.mp3"))
+        );
+        assert_eq!(again.note, "备注");
+        assert!(!again.customized);
+    }
+
+    #[test]
+    fn edits_are_stored_apart_from_cache() {
+        let c = mem();
+        let w = add_word(&c, "cat", "", "").unwrap();
+        fill_dict(&c, "cat", &dict("n. 猫", "A cat.")).unwrap();
+        let fields = |word: &str, meaning: &str| WordFields {
+            word: word.into(),
+            pos: "v.".into(),
+            note: "".into(),
+            meaning: meaning.into(),
+            example: "A cat.".into(),
+            example_zh: "A cat.（译）".into(),
+        };
+
+        // 只改释义：释义算用户的，其他字段还跟着缓存
+        let (_, after) = update_word(&c, w.id, &fields("cat", "我的释义")).unwrap();
+        assert_eq!(after.meaning, "我的释义");
+        assert!(after.customized);
+        let cache = cache_entry(&c, "cat").unwrap().unwrap();
+        assert_eq!(cache.meaning, "n. 猫", "缓存不被用户修改影响");
+        let custom: (Option<String>, Option<String>) = c
+            .query_row(
+                "SELECT meaning, example FROM words WHERE id = ?1",
+                [w.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(custom, (Some("我的释义".into()), None));
+
+        // 改回和缓存一样，就不算改过了
+        let (_, after) = update_word(&c, w.id, &fields("cat", "n. 猫")).unwrap();
+        assert!(!after.customized);
+
+        // 删掉单词后用户的修改跟着删，缓存还在
+        update_word(&c, w.id, &fields("cat", "我的释义")).unwrap();
+        delete_word(&c, w.id).unwrap();
+        let again = add_word(&c, "cat", "", "").unwrap();
+        assert_eq!(again.meaning, "n. 猫");
+
+        // 改拼写：没改过的字段换成新词的缓存内容，改过的保留
+        fill_dict(&c, "dog", &dict("n. 狗", "A dog.")).unwrap();
+        update_word(&c, again.id, &fields("cat", "我的释义")).unwrap();
+        let (_, after) = update_word(&c, again.id, &fields("dog", "我的释义")).unwrap();
+        assert_eq!(
+            (
+                after.word.as_str(),
+                after.meaning.as_str(),
+                after.example.as_str()
+            ),
+            ("dog", "我的释义", "A dog.")
+        );
+        let after = reset_custom(&c, again.id).unwrap();
+        assert_eq!((after.meaning.as_str(), after.customized), ("n. 狗", false));
+        assert!(reset_custom(&c, 999).is_err());
     }
 
     #[test]
@@ -939,6 +1165,38 @@ mod tests {
     }
 
     #[test]
+    fn import_keeps_cache_and_marks_differences_as_custom() {
+        use crate::transfer::Entry;
+        let c = mem();
+        fill_dict(&c, "cat", &dict("n. 猫", "A cat.")).unwrap();
+        let entries = vec![
+            Entry {
+                word: "cat".into(),
+                meaning: "猫咪".into(),
+                example: "A cat.".into(),
+                ..Default::default()
+            },
+            Entry {
+                word: "Dog".into(),
+                ..Default::default()
+            },
+        ];
+        let r = import_entries(&c, &entries, 1000).unwrap();
+        let cat = get_word(&c, r.added_ids[0]).unwrap().unwrap();
+        assert_eq!(
+            (
+                cat.meaning.as_str(),
+                cat.example_zh.as_str(),
+                cat.customized
+            ),
+            ("猫咪", "A cat.（译）", true)
+        );
+        assert_eq!(cache_entry(&c, "cat").unwrap().unwrap().meaning, "n. 猫");
+        let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
+        assert!(!dog.customized);
+    }
+
+    #[test]
     fn import_skips_existing_and_restores_progress() {
         use crate::transfer::{Entry, ReviewBackup};
         let c = mem();
@@ -991,6 +1249,8 @@ mod tests {
             (8, 8.5, 4.0, 100)
         );
         assert_eq!(st.phase, Phase::Review);
+        assert!(!cat.customized, "缓存里原来没有，导入的内容进缓存");
+        assert_eq!(cache_entry(&c, "cat").unwrap().unwrap().meaning, "猫");
         let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
         assert_eq!((dog.created_at, dog.srs), (1000, None));
         let apple = list_words(&c)

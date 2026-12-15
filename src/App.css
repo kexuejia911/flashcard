@@ -1138,3 +1138,8 @@ button.star.on {
   color: #b91c1c;
   font-size: 13px;
 }
+
+.tag.edited {
+  background: #eef1fe;
+  color: #4f6bed;
+}
