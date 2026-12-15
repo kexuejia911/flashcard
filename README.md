@@ -14,7 +14,7 @@
 2. 运行安装程序。安装包未做代码签名，若 Windows SmartScreen 提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
 3. 系统要求：Windows 10 / 11（64 位）。如系统缺少 WebView2 运行库，安装程序会自动联网安装。
 
-离线词库已随安装包附带，查词与复习无需联网；仅首次播放真人发音时需要网络。
+离线词库已随安装包附带，查词与复习无需联网；仅首次播放真人发音时需要网络。签名与联网说明见下方[代码签名政策](#代码签名政策)与[隐私政策](#隐私政策)。
 
 ### 核心功能
 
@@ -88,6 +88,23 @@ pnpm tauri build                                # 本地打包（产物在 src-t
 cargo test --manifest-path src-tauri/Cargo.toml # 运行 Rust 单元测试
 ```
 
+### 代码签名政策
+
+Windows 安装包目前未签名。计划申请 SignPath Foundation 的免费代码签名，通过后发布的安装包将带有签名：Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+- 安装包只由 GitHub Actions 从本仓库源码自动构建（[`release.yml`](.github/workflows/release.yml)），每次签名均需人工批准
+- 提交者与审核者：[kexuejia911](https://github.com/kexuejia911)
+- 签名批准者：[kexuejia911](https://github.com/kexuejia911)
+
+### 隐私政策
+
+本软件不收集、不上传任何个人数据，单词、复习记录与设置仅保存在本机。仅在以下情况联网：
+
+- **真人发音**：首次播放某个单词时，向有道词典发音接口（`dict.youdao.com`）发送该单词以下载音频，此请求受有道的隐私政策约束。可在「设置 → 发音设置」关闭「使用真人发音」，关闭后不再联网。
+- **WebView2 运行库**：仅当系统缺少该运行库时，安装程序会从微软下载安装。
+
+以上说明也会在安装程序的「许可与隐私说明」页中展示。
+
 ### 许可证
 
 本项目代码采用 [MIT License](LICENSE) 开源；内置词库、字体与图标等第三方资源分别遵循其各自许可证（见上方「数据来源与开源组件」）。
@@ -104,7 +121,7 @@ A local-first Windows desktop **English vocabulary flashcard** app. Enter any En
 2. Run the installer. The installer is not code-signed, so if Windows SmartScreen shows "Windows protected your PC", click "More info → Run anyway".
 3. Requirements: Windows 10 / 11 (64-bit). If the WebView2 runtime is missing, the installer downloads and installs it automatically.
 
-The offline dictionary is bundled with the installer, so lookups and reviews work without internet; a connection is only needed the first time a recorded pronunciation is played.
+The offline dictionary is bundled with the installer, so lookups and reviews work without internet; a connection is only needed the first time a recorded pronunciation is played. See the [Code signing policy](#code-signing-policy) and [Privacy policy](#privacy-policy) below.
 
 ### Features
 
@@ -177,6 +194,23 @@ pnpm tauri dev                                  # Run in development mode
 pnpm tauri build                                # Build local release binaries & installers
 cargo test --manifest-path src-tauri/Cargo.toml # Run Rust unit tests
 ```
+
+### Code Signing Policy
+
+Windows installers are currently unsigned. We plan to apply for free code signing from SignPath Foundation; once approved, installers will be signed: Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+- Installers are built only by GitHub Actions from this repository's source ([`release.yml`](.github/workflows/release.yml)), and every signing request is manually approved
+- Committers and reviewers: [kexuejia911](https://github.com/kexuejia911)
+- Approvers: [kexuejia911](https://github.com/kexuejia911)
+
+### Privacy Policy
+
+This program does not collect or upload any personal data; words, review history, and settings stay on your device. It connects to the network only in these cases:
+
+- **Recorded pronunciation**: The first time a word is played, the word is sent to Youdao Dictionary's pronunciation endpoint (`dict.youdao.com`) to download the audio; this request is subject to Youdao's privacy policy. Turn off "Use recorded pronunciation" under Settings → Pronunciation to stop all such requests.
+- **WebView2 runtime**: The installer downloads it from Microsoft only if it is missing from the system.
+
+This notice is also shown on the installer's License & Privacy page.
 
 ### License
 

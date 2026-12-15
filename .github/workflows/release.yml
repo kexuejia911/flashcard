@@ -1,0 +1,96 @@
+# 打包发布：推送 v* 标签时在 GitHub 托管的 Windows 机器上打包，
+# 配好 SignPath 后自动提交签名（需在 SignPath 网页上人工批准），最后建 Release 草稿。
+# 也可在 Actions 页面手动运行（只打包、不建 Release），用于检查流程。
+name: 打包发布
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # 建 Release 草稿
+  actions: read # SignPath 读取构建产物
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 读取版本号
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "标签 $env:GITHUB_REF_NAME 与 tauri.conf.json 版本 $v 不一致"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 缓存 ECDICT 原始 CSV
+        uses: actions/cache@v6
+        with:
+          path: .cache/ecdict
+          key: ecdict-${{ hashFiles('scripts/build_ecdict.py') }}
+      - name: 生成离线词库
+        run: python scripts/build_ecdict.py
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Rust 单元测试
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - run: pnpm install --frozen-lockfile
+      - name: 打包安装包
+        run: pnpm tauri build
+
+      - name: 收集安装包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe, src-tauri/target/release/bundle/msi/*.msi out/
+          Get-ChildItem out
+      - name: 上传未签名安装包
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: Flashcard-${{ steps.version.outputs.version }}-unsigned
+          path: out/
+          if-no-files-found: error
+
+      # 仓库变量 SIGNPATH_ORGANIZATION_ID 未设置时跳过签名
+      - name: 提交 SignPath 签名（等待人工批准）
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+
+      - name: 建 Release 草稿
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = if (Test-Path signed) { 'signed' } else { 'out' }
+          $files = Get-ChildItem $dir -Recurse -Include *.exe, *.msi | ForEach-Object FullName
+          if (-not $files) { throw "$dir 中没有安装包" }
+          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --title "Flashcard $env:GITHUB_REF_NAME" --generate-notes @files

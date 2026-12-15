@@ -29,6 +29,7 @@
     "active": true,
     "targets": "all",
     "resources": ["resources/ecdict.db", "resources/ECDICT-LICENSE.txt"],
+    "licenseFile": "installer/license.rtf",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

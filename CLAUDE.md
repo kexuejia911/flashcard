@@ -25,6 +25,7 @@
 - 用户可见变更同步更新 `README.md`（中英文两节）；实现细节与约定更新本文件
 - 不提交构建产物（`dist/`、`src-tauri/target/`）、`ecdict.db`、本地数据库、`.cache/`、`.pnpm-store/`
 - **实测与本地库**：新功能需在开发版窗口实测；测试前用 SQLite backup 拍快照（`flashcard.db.before-test`），测完关窗口、删 `-wal`/`-shm` 后恢复。改表结构前先停开发版并备份 `%APPDATA%\com.kexuejia.flashcard\flashcard.db`，用一次性 Python 脚本转换并核对词数/复习记录数，用户确认后再删备份。「打包试试」仅本地跑 `pnpm tauri build`（不打 tag、不建 Release、不运行安装程序）
+- **发布与签名**：推送 `v*` 标签触发 `.github/workflows/release.yml`（GitHub 托管 Windows 机器生成词库、跑测试、打包，产出 Release 草稿，标签须与 `tauri.conf.json` 版本一致）；设置仓库变量 `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` 与密钥 `SIGNPATH_API_TOKEN` 后自动提交 SignPath Foundation 签名并等待人工批准，产物配置副本在 `.github/signpath/`。SignPath 要求 README 保留「代码签名政策」与「隐私政策」两节，并在安装时展示隐私说明：安装程序许可页 `src-tauri/installer/license.rtf`（`bundle.licenseFile`，NSIS 与 MSI 共用）由 `scripts/build_installer_license.py` 生成（RTF 用 `\uN?` 转义中文，纯文本会在 MSI 中乱码），新增联网行为须同步 README 隐私政策与该脚本后重新生成
 
 ## 技术栈与样式
 
@@ -106,7 +107,7 @@ cargo test --manifest-path src-tauri/Cargo.toml # 运行 Rust 单元测试
 
 ## 环境与调试说明
 
-- **系统与工具**：Windows 11，命令以 PowerShell 为准；Rust 在 `C:\Users\steve\.cargo\bin`（Bash 中缺 `cargo`/`gh`，PowerShell 先加 PATH；改完 Rust 先 `cargo fmt` 再测）；已装 VS 2022 Build Tools、Python 3.13、7-Zip；pnpm 缓存通过 `pnpm-workspace.yaml` 存于 `.pnpm-store/`
+- **系统与工具**：Windows 11，命令以 PowerShell 为准；Rust 在 `C:\Users\steve\.cargo\bin`（Bash 中缺 `cargo`/`gh`，PowerShell 先加 PATH；改完 Rust 先 `cargo fmt` 再测）；已装 VS 2022 Build Tools、Python 3.13、7-Zip、GitHub CLI（`C:\Program Files\GitHub CLI\gh.exe`，已登录）；pnpm 缓存通过 `pnpm-workspace.yaml` 存于 `.pnpm-store/`
 - **脚本编码**：Bash 下跑 Python 处理中文用 `python -I` 并在脚本设 `sys.stdout.reconfigure(encoding="utf-8")`，含反斜杠的脚本写文件后再执行
 - **实测注意事项**：
   - 开发版 exe：`E:\flashcard\src-tauri\target\debug\flashcard.exe`（窗口默认 960×760 居中）；关闭开发版请点窗口 `×`，强杀进程可能导致 `localStorage` 未落盘

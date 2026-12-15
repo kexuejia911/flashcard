@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath 产物配置（副本，实际以 SignPath 网页上的配置为准）。
+  签名对象是 release.yml 上传的 zip：NSIS 安装包 + MSI（MSI 内的 flashcard.exe 一并签名）。
+  version 参数由工作流从 tauri.conf.json 传入，限制所有文件的产品名与版本一致。
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Flashcard_${version}_x64-setup.exe" product-name="Flashcard" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+    <msi-file path="Flashcard_${version}_x64_en-US.msi">
+      <pe-file path="flashcard.exe" product-name="Flashcard" product-version="${version}">
+        <authenticode-sign />
+      </pe-file>
+      <authenticode-sign />
+    </msi-file>
+  </zip-file>
+</artifact-configuration>
