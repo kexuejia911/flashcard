@@ -394,3 +394,67 @@ kbd {
 .review-done .big {
   font-size: 48px;
 }
+
+/* ---------- 搜索与编辑 ---------- */
+
+.list-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.list-bar .count {
+  margin: 0;
+}
+
+.search {
+  position: relative;
+  width: 280px;
+}
+
+.search input {
+  width: 100%;
+  padding-right: 30px;
+}
+
+.search .clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  color: #9ca3af;
+  padding: 0 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.search .clear:hover:not(:disabled) {
+  background: transparent;
+  color: #1f2328;
+}
+
+.word-list {
+  margin-top: 10px;
+}
+
+.word-list li.editing {
+  border-color: #4f6bed;
+  box-shadow: 0 0 0 3px rgba(79, 107, 237, 0.12);
+}
+
+.edit-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.edit-fields {
+  display: flex;
+  gap: 8px;
+}
+
+.edit-form .msg {
+  margin-top: 6px;
+}

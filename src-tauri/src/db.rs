@@ -113,45 +113,71 @@ pub fn get_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>> {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum AddError {
+pub enum WordError {
     Empty,
     Duplicate,
+    NotFound,
     Db(String),
 }
 
-impl std::fmt::Display for AddError {
+impl std::fmt::Display for WordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AddError::Empty => write!(f, "单词不能为空"),
-            AddError::Duplicate => write!(f, "这个单词已经存在"),
-            AddError::Db(e) => write!(f, "数据库错误：{e}"),
+            WordError::Empty => write!(f, "单词不能为空"),
+            WordError::Duplicate => write!(f, "这个单词已经存在"),
+            WordError::NotFound => write!(f, "单词不存在"),
+            WordError::Db(e) => write!(f, "数据库错误：{e}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for WordError {
+    fn from(e: rusqlite::Error) -> Self {
+        match e {
+            rusqlite::Error::SqliteFailure(ref f, _)
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                WordError::Duplicate
+            }
+            e => WordError::Db(e.to_string()),
         }
     }
 }
 
 /// 添加单词。单词会去掉首尾空格，大小写不敏感地去重。
-pub fn add_word(conn: &Connection, word: &str, pos: &str, note: &str) -> Result<Word, AddError> {
+pub fn add_word(conn: &Connection, word: &str, pos: &str, note: &str) -> Result<Word, WordError> {
     let word = word.trim();
     if word.is_empty() {
-        return Err(AddError::Empty);
+        return Err(WordError::Empty);
     }
-    let res = conn.execute(
+    conn.execute(
         "INSERT INTO words (word, pos, note, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![word, pos.trim(), note.trim(), now_secs()],
-    );
-    match res {
-        Ok(_) => {}
-        Err(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-        {
-            return Err(AddError::Duplicate)
-        }
-        Err(e) => return Err(AddError::Db(e.to_string())),
-    }
+    )?;
     let id = conn.last_insert_rowid();
-    get_word(conn, id)
-        .map_err(|e| AddError::Db(e.to_string()))?
-        .ok_or_else(|| AddError::Db("插入后读取失败".into()))
+    get_word(conn, id)?.ok_or(WordError::NotFound)
+}
+
+/// 修改单词的拼写、词性、备注。复习进度和发音文件不在这里处理。
+/// 返回 (修改前, 修改后)，调用方可据此判断拼写是否变了。
+pub fn update_word(
+    conn: &Connection,
+    id: i64,
+    word: &str,
+    pos: &str,
+    note: &str,
+) -> Result<(Word, Word), WordError> {
+    let word = word.trim();
+    if word.is_empty() {
+        return Err(WordError::Empty);
+    }
+    let before = get_word(conn, id)?.ok_or(WordError::NotFound)?;
+    conn.execute(
+        "UPDATE words SET word = ?1, pos = ?2, note = ?3 WHERE id = ?4",
+        params![word, pos.trim(), note.trim(), id],
+    )?;
+    let after = get_word(conn, id)?.ok_or(WordError::NotFound)?;
+    Ok((before, after))
 }
 
 pub fn set_audio_file(conn: &Connection, id: i64, file: Option<&str>) -> rusqlite::Result<()> {
@@ -291,9 +317,29 @@ mod tests {
     #[test]
     fn rejects_empty_and_duplicate() {
         let c = mem();
-        assert_eq!(add_word(&c, "   ", "", ""), Err(AddError::Empty));
+        assert_eq!(add_word(&c, "   ", "", ""), Err(WordError::Empty));
         add_word(&c, "Apple", "", "").unwrap();
-        assert_eq!(add_word(&c, "apple", "", ""), Err(AddError::Duplicate));
+        assert_eq!(add_word(&c, "apple", "", ""), Err(WordError::Duplicate));
+    }
+
+    #[test]
+    fn update_word_changes_fields_and_keeps_progress() {
+        let c = mem();
+        let w = add_word(&c, "aple", "", "").unwrap();
+        add_word(&c, "banana", "", "").unwrap();
+        save_review(&c, w.id, &state(5), 999, 3, 0).unwrap();
+
+        let (before, after) = update_word(&c, w.id, " apple ", "n.", " 苹果 ").unwrap();
+        assert_eq!(before.word, "aple");
+        assert_eq!((after.word.as_str(), after.pos.as_str(), after.note.as_str()), ("apple", "n.", "苹果"));
+        assert_eq!(after.due_at, Some(999));
+        assert_eq!(after.srs, Some(state(5)));
+
+        // 只改大小写自己不算重复
+        assert_eq!(update_word(&c, w.id, "Apple", "", "").unwrap().1.word, "Apple");
+        assert_eq!(update_word(&c, w.id, "BANANA", "", ""), Err(WordError::Duplicate));
+        assert_eq!(update_word(&c, w.id, "  ", "", ""), Err(WordError::Empty));
+        assert_eq!(update_word(&c, 12345, "x", "", ""), Err(WordError::NotFound));
     }
 
     #[test]

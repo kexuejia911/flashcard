@@ -71,7 +71,17 @@ export function formatDue(w: Word): string {
 export const addWord = (word: string, pos: string, note: string) =>
   invoke<Word>("add_word", { word, pos, note });
 
-export const deleteWord = (id: number) => invoke<void>("delete_word", { id });
+export const updateWord = (id: number, word: string, pos: string, note: string) =>
+  invoke<Word>("update_word", { id, word, pos, note });
+
+/** 搜索：单词、词性、备注里包含关键字（不区分大小写） */
+export function matchesQuery(w: Word, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [w.word, w.pos, w.note].some((s) => s.toLowerCase().includes(q));
+}
+
+export const deleteWord =(id: number) => invoke<void>("delete_word", { id });
 
 export const fetchAudio = (id: number) => invoke<Word>("fetch_audio", { id });
 

@@ -56,6 +56,30 @@ async fn add_word(
     Ok(fetch_and_store(&state, &w).await.unwrap_or(w))
 }
 
+/// 修改单词。拼写变了（忽略大小写）时旧发音作废，并尝试下载新发音；复习进度保留。
+#[tauri::command]
+async fn update_word(
+    state: State<'_, AppState>,
+    id: i64,
+    word: String,
+    pos: String,
+    note: String,
+) -> Result<Word, String> {
+    let (before, after) = {
+        let conn = state.conn()?;
+        db::update_word(&conn, id, &word, &pos, &note).map_err(|e| e.to_string())?
+    };
+    if before.word.to_lowercase() == after.word.to_lowercase() {
+        return Ok(after);
+    }
+    if let Some(file) = &before.audio_file {
+        let _ = std::fs::remove_file(state.audio_dir.join(file));
+        db::set_audio_file(&*state.conn()?, id, None).map_err(|e| e.to_string())?;
+    }
+    let cleared = Word { audio_file: None, ..after };
+    Ok(fetch_and_store(&state, &cleared).await.unwrap_or(cleared))
+}
+
 /// 手动重新获取真人发音（例如添加时没联网）。
 #[tauri::command]
 async fn fetch_audio(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
@@ -146,6 +170,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_words,
             add_word,
+            update_word,
             fetch_audio,
             get_audio,
             delete_word,

@@ -34,6 +34,8 @@
 
 已完成：
 - 单词添加 / 删除（单词大小写不敏感去重；删除时同时删掉对应 mp3）
+- 编辑：列表里点「编辑」行内修改单词 / 词性 / 备注，回车保存、Esc 取消；拼写变了（忽略大小写）会删掉旧 mp3 并重新下载发音，复习进度保留
+- 搜索：前端过滤，匹配单词 / 词性 / 备注（不区分大小写），Ctrl+F 聚焦、Esc 清空
 - **读音（必须有）**：
   - 添加单词时若联网，从有道发音接口 `dict.youdao.com/dictvoice?type=2&audio=<词>`（美音）下载 mp3 存到本地，之后离线也能播放
   - 没有真人发音时，前端用 `speechSynthesis` 调 Windows 自带英文语音（David / Zira / Mark）朗读
@@ -46,21 +48,20 @@
   - 单词页显示"新词 / 今天复习 / N天后复习"，复习标签上有待复习数徽标
 
 待做（按大致顺序）：
-1. 编辑单词、搜索
-2. 导入导出：CSV / JSON，用于备份和批量建卡
-3. 每日新词上限、复习统计
-4. 调度可考虑换 FSRS
-5. 图片（用户暂时不要，以后再说）
+1. 导入导出：CSV / JSON，用于备份和批量建卡
+2. 每日新词上限、复习统计
+3. 调度可考虑换 FSRS
+4. 图片（用户暂时不要，以后再说）
 
 ## 代码结构
 
 - `src-tauri/src/db.rs`：表结构迁移（`PRAGMA user_version`）与增删查、复习队列，纯函数 + 内存库单测
 - `src-tauri/src/srs.rs`：间隔重复调度纯函数 + 单测
 - `src-tauri/src/audio.rs`：下载真人发音
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / delete_word / fetch_audio / get_audio / review_queue / review_word`
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / fetch_audio / get_audio / review_queue / review_word`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回转 Blob 播放）、时间格式化
 - `src/App.tsx`：顶部「单词 / 复习」标签切换
-- `src/WordList.tsx`：单词列表与添加删除
+- `src/WordList.tsx`：单词列表、添加删除、行内编辑、搜索
 - `src/Review.tsx`：复习界面
 
 ## 数据模型（schema 版本 2）
