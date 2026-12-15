@@ -425,6 +425,16 @@ export const exportWords = (path: string) => invoke<number>("export_words", { pa
 
 /** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
 /** 导入；`book` 非空时把这一批单词都加到这个单词本（已经有的单词也加） */
+/** 预设单词本（考试词汇）：preset 是标签，total 词数，owned 其中已经有的 */
+export interface Preset {
+  preset: string;
+  total: number;
+  owned: number;
+}
+export const listPresets = () => invoke<Preset[]>("list_presets");
+/** 一键导入预设单词本，建（或用已有的）叫 book 的单词本 */
+export const importPreset = (preset: string, book: string) => invoke<ImportResult>("import_preset", { preset, book });
+
 export const importWords = (path: string, book: string) =>
   invoke<ImportResult>("import_words", { path, book: book.trim() || null });
 

@@ -31,7 +31,7 @@
 
 - Tauri 2（Rust + WebView2）；前端 TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`（颜色都用 `:root` 里的 CSS 变量，深色模式在 `@media (prefers-color-scheme: dark)` 里改变量，跟随系统；新加颜色也要用变量，评分按钮等实心色块两种模式共用）；pnpm
 - SQLite（`rusqlite` bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<发音缓存id>.mp3`
-- 离线词库 ECDICT（MIT）：`scripts/build_ecdict.py` 生成 `src-tauri/resources/ecdict.db`（约 60 MB，不进仓库；`ECDICT-LICENSE.txt` 进仓库），`bundle.resources` 装到程序目录，启动时 `resolve("resources/ecdict.db", BaseDirectory::Resource)` 找到后 `ATTACH` 成只读的 `ecdict` 库，找不到就报错。`pnpm tauri dev` 会自动复制到 `target/debug/resources/`
+- 离线词库 ECDICT（MIT）：`scripts/build_ecdict.py` 生成 `src-tauri/resources/ecdict.db`（约 60 MB，不进仓库；`ECDICT-LICENSE.txt` 进仓库），`bundle.resources` 装到程序目录，启动时 `resolve("resources/ecdict.db", BaseDirectory::Resource)` 找到后 `ATTACH` 成只读的 `ecdict` 库，找不到就报错。`pnpm tauri dev` 会自动复制到 `target/debug/resources/`。词库里另有 `preset_word(preset, word)` 表给预设单词本用：ECDICT 的考试标签（zk gk cet4 cet6 ky ielts toefl gre）加上 `scripts/presets/<预设名>.txt` 的词表（`uscis.txt`：USCIS 入籍考试阅读 + 书写词汇，来源和整理规则写在文件头；词库里没有的词生成时报出来、不加）。启动时查不到这张表就报「词库是旧版本」
 - 网络：Rust 侧 `reqwest`，只用于下载发音
 - 插件：dialog、opener、notification（通知）、autostart（开机自启动，写注册表 `HKCU\...\Run`，带参数 `--autostart`）、single-instance（再次打开时叫出已有窗口）；托盘用 tauri 的 `tray-icon` 功能，在前端用 JS API 建
 
@@ -40,7 +40,7 @@
 - `src-tauri/src/db.rs`：建表、查词库（`dict_entry` / `suggest` / `require_in_dict`）、单词和单词本的增删改查、发音缓存、复习队列、统计、导入。函数只依赖 `&Connection`；单测用内存库 + 内存词库（`mem()` 里 `ATTACH ':memory:'` 再用 `ECDICT_SCHEMA` 建表）
 - `src-tauri/src/ecdict.rs`：整理词库内容的纯函数：`format()` 中文释义（只留词性行、每行最多 4 个义项、`a.`→`adj.`、`ad.`→`adv.`、vt./vi. 合成 v.）、`format_en()` 英文释义（词性写法统一、同词性合一行、最多 3 个义项、续行接上、`>` 开头的例子丢掉）、`phonetic()`（`'`→`ˈ`）、`edit_distance()`（含相邻对调）
 - `src-tauri/src/srs.rs`：FSRS 调度纯函数（参数由调用方用 `Params` 传入）；`optimize.rs`：用复习记录优化 FSRS 参数的纯函数；`audio.rs`：下载有道发音；`transfer.rs`：JSON 备份、CSV 读写、GBK 识别的纯函数
-- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words / launched_at_login / fsrs_review_count / auto_optimize`），启动时建表、挂载词库。窗口配置是 `visible: false`，普通启动由 Rust 在 setup 里显示，开机自启动（带 `--autostart`）时交给前端：开了托盘就不显示，没开就最小化
+- `src-tauri/src/lib.rs`：Tauri 命令（`list_words / add_word / update_word / reset_word_content / delete_word / get_audio / review_queue / review_word / undo_review / set_word_flags / set_word_books / list_books / create_book / rename_book / delete_book / add_word_to_book / reset_progress / review_stats / export_words / import_words / launched_at_login / fsrs_review_count / auto_optimize / list_presets / import_preset`），启动时建表、挂载词库。窗口配置是 `visible: false`，普通启动由 Rust 在 setup 里显示，开机自启动（带 `--autostart`）时交给前端：开了托盘就不显示，没开就最小化
 - `scripts/build_ecdict.py`：下载 ECDICT 固定提交的 CSV（缓存在 `.cache/ecdict/`），生成 `ecdict` 表，只用标准库；表结构和 `db::ECDICT_SCHEMA` 一致
 - `src/api.ts`：前端调用封装、播放（`get_audio` 拿 mp3 字节转 Blob，失败用系统语音）、localStorage 设置、状态判断、时间格式化、搜索
 - `src/tray.ts`：托盘（菜单「打开 / 退出」，退出用 `destroy()` 绕过关窗口拦截；页面刷新后菜单回调失效，所以每次都删了重建，排队做）、关窗口时缩到托盘（`onCloseRequested`）、开机自启动、复习提醒 `onDueCount`。App 每分钟和每次换页重算今天要复习的卡数，交给 `onDueCount`：更新托盘提示；窗口在前台（可见、没最小化、有焦点）记为今天已看到；否则开了提醒、今天还没提醒过（或者卡数从 0 变成大于 0）就发通知
@@ -49,7 +49,7 @@
 - `src/App.tsx`：顶栏和五个标签页；`reviewing`（复习开没开始，只在内存）；`useAutoZoom` 窗口大于 1100×820 时用 `setZoom` 放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）
 - `src/Review.tsx`：复习页，见下面「复习页」
 - `src/WordList.tsx`：单词列表、增删、行内编辑 `EditRow`（恢复词库释义、重置进度；词性 `PosPicker` 点选，存空格分隔的字符串；单词本 `BookPicker` 搜索已有的加入，下拉最多 8 个，回车只选单词本不提交、Ctrl+回车保存；有变化才另调 `set_word_books`）、搜索、筛选、排序。导出 `showBookInWordList` 给单词本页跳过来用
-- `src/Books.tsx`：单词本页（新建、改名、删除、加词、点名字跳单词页、点「复习」设好范围直接开始）。删掉的正好是复习范围时退回全部
+- `src/Books.tsx`：单词本页（新建、改名、删除、加词、点名字跳单词页、点「复习」设好范围直接开始），下面是预设单词本（`presetInfo` 定顺序、名字、说明；导入点两次）。删掉的正好是复习范围时退回全部
 - `src/Settings.tsx`（设置页，下面嵌 `Transfer.tsx` 导入导出面板，用 `@tauri-apps/plugin-dialog` 选文件）、`src/Stats.tsx`（统计页，CSS 柱状图，没用图表库）
 
 localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`review.retention`（目标记住率 0.7–0.97，默认 0.9）、`fsrs.params`（自动优化的结果 JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`，没有就用默认参数）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
@@ -76,7 +76,8 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 - 前端对话框拿路径传给 Rust；`.json` 按备份，其余按表格
 - JSON：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, meaningEn, example, exampleZh, note, createdAt, cards: [{ card, dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step }], suspended, flagged, books: [string] }] }`，也接受直接是单词数组，字段都有默认值；不含 `review_log` 和 mp3
 - CSV 导出 UTF-8 带 BOM、CRLF、中文表头，「单词本」列用 `; ` 连。导入：认得出"单词"列就按表头认列，否则第 1 列单词、第 2 列中文释义；Tab 自动识别；不是 UTF-8 按 GBK；单词本按 `,;，；、` 拆（`transfer::split_books`）
-- `db::import_entries` 一个事务：可传一个单词本名整批加入，没有的单词本新建（`book_by_name_or_create`）；已有单词跳过（只加单词本），文件内重复留第一个，词库没有的跳过（`ImportResult.notFound`）；释义空着用词库的，和词库不同才存成用户修改
+- 预设单词本：`db::list_presets`（每个预设的词数和已有几个）、`db::import_preset`（按词库词频 `rank` 从常用到少见排，0 放最后，交给 `import_entries`，单词本名由前端按界面语言给）
+- `db::import_entries` 一个事务（新插入的单词 id 要在新建单词本之前取，否则 `last_insert_rowid` 会变成单词本的 id）：可传一个单词本名整批加入，没有的单词本新建（`book_by_name_or_create`）；已有单词跳过（只加单词本），文件内重复留第一个，词库没有的跳过（`ImportResult.notFound`）；释义空着用词库的，和词库不同才存成用户修改
 
 ## 复习调度
 
@@ -101,8 +102,7 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 待做（大致顺序）
 
-1. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
-2. 图片（用户暂时不要）
+1. 图片（用户暂时不要）
 
 ## 常用命令
 

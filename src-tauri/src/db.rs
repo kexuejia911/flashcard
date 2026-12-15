@@ -186,10 +186,71 @@ pub const ECDICT_SCHEMA: &str = "CREATE TABLE ecdict.ecdict (
     definition   TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID";
 
+/// 预设单词本：ECDICT 的考试标签（zk 中考、cet4 四级…）和每个标签的词，和 scripts/build_ecdict.py 一致（单测建表用）
+#[cfg(test)]
+pub const PRESET_SCHEMA: &str = "CREATE TABLE ecdict.preset_word (
+    preset  TEXT NOT NULL,
+    word    TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (preset, word)
+) WITHOUT ROWID";
+
 /// 把离线词库挂载成 `ecdict` 库（只读用，从不写入）。
 pub fn attach_ecdict(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     conn.execute("ATTACH DATABASE ?1 AS ecdict", [path])?;
     Ok(())
+}
+
+/// 一个预设单词本
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preset {
+    /// 标签：zk gk cet4 cet6 ky ielts toefl gre
+    pub preset: String,
+    /// 一共多少个词
+    pub total: i64,
+    /// 其中已经在单词列表里的
+    pub owned: i64,
+}
+
+/// 所有预设单词本和词数
+pub fn list_presets(conn: &Connection) -> rusqlite::Result<Vec<Preset>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.preset, COUNT(*), COUNT(w.id) FROM ecdict.preset_word p
+         LEFT JOIN words w ON w.word = p.word
+         GROUP BY p.preset",
+    )?;
+    stmt.query_map([], |r| {
+        Ok(Preset {
+            preset: r.get(0)?,
+            total: r.get(1)?,
+            owned: r.get(2)?,
+        })
+    })?
+    .collect()
+}
+
+/// 一键导入预设单词本：建（或用已有的）叫 `book` 的单词本，把预设里的词都加进去。
+/// 没有的词按词频从常用到少见依次添加（新卡按添加顺序放出，常用词先学），已有的只加进单词本
+pub fn import_preset(
+    conn: &Connection,
+    preset: &str,
+    book: &str,
+    now: i64,
+) -> rusqlite::Result<ImportResult> {
+    let mut stmt = conn.prepare(
+        "SELECT p.word FROM ecdict.preset_word p JOIN ecdict.ecdict e ON e.word = p.word
+         WHERE p.preset = ?1
+         ORDER BY e.rank = 0, e.rank, p.word",
+    )?;
+    let entries = stmt
+        .query_map([preset], |r| {
+            Ok(crate::transfer::Entry {
+                word: r.get(0)?,
+                ..Default::default()
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    import_entries(conn, &entries, now, Some(book))
 }
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, a.audio_file, w.created_at,
@@ -1222,11 +1283,13 @@ pub fn import_entries(
                     e.flagged
                 ],
             )?;
+            // 新插入的单词 id 要马上取：下面新建单词本也会改 last_insert_rowid
+            let new_id = (inserted > 0).then(|| conn.last_insert_rowid());
             let mut book_ids = Vec::new();
             for name in e.books.iter().map(String::as_str).chain(book) {
                 book_ids.extend(book_by_name_or_create(conn, name, now)?);
             }
-            if inserted == 0 {
+            let Some(id) = new_id else {
                 let id: i64 = conn.query_row(
                     "SELECT id FROM words WHERE word = ?1",
                     [e.word.trim()],
@@ -1237,8 +1300,7 @@ pub fn import_entries(
                 }
                 result.skipped += 1;
                 continue;
-            }
-            let id = conn.last_insert_rowid();
+            };
             for b in &book_ids {
                 link_book(conn, id, *b)?;
             }
@@ -1295,6 +1357,7 @@ mod tests {
         init_schema(&c).unwrap();
         attach_ecdict(&c, ":memory:").unwrap();
         c.execute(ECDICT_SCHEMA, []).unwrap();
+        c.execute(PRESET_SCHEMA, []).unwrap();
         let words = [
             ("apple", "'æpl", "n. 苹果, 家伙\n[医] 苹果", 2695),
             ("apply", "ə'plai", "vt. 申请, 应用", 800),
@@ -1321,6 +1384,81 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn import_with_new_book_keeps_the_right_word_ids() {
+        // 之前的 bug：新建单词本会改 last_insert_rowid，第一个新词的内容写到了别的词上
+        let c = mem();
+        let cat = add_word(&c, "cat", "", "").unwrap();
+        let entries = [crate::transfer::Entry {
+            word: "dog".into(),
+            note: "汪".into(),
+            ..Default::default()
+        }];
+        let res = import_entries(&c, &entries, 100, Some("新单词本")).unwrap();
+        let dog = get_word(&c, res.added_ids[0]).unwrap().unwrap();
+        assert_eq!((dog.word.as_str(), dog.note.as_str()), ("dog", "汪"));
+        assert_eq!(dog.books.len(), 1);
+        let cat = get_word(&c, cat.id).unwrap().unwrap();
+        assert!(cat.note.is_empty() && cat.books.is_empty());
+    }
+
+    #[test]
+    fn presets_list_and_import_by_frequency() {
+        let c = mem();
+        for w in ["apple", "run", "cat", "ample"] {
+            c.execute(
+                "INSERT INTO ecdict.preset_word (preset, word) VALUES ('cet4', ?1)",
+                [w],
+            )
+            .unwrap();
+        }
+        c.execute("INSERT INTO ecdict.preset_word VALUES ('gre', 'ample')", [])
+            .unwrap();
+        // cat 已经有了
+        let cat = add_word(&c, "Cat", "", "").unwrap();
+        let p = list_presets(&c).unwrap();
+        assert_eq!(
+            p,
+            vec![
+                Preset {
+                    preset: "cet4".into(),
+                    total: 4,
+                    owned: 1
+                },
+                Preset {
+                    preset: "gre".into(),
+                    total: 1,
+                    owned: 0
+                },
+            ]
+        );
+
+        let res = import_preset(&c, "cet4", "四级", 100).unwrap();
+        assert_eq!((res.added, res.skipped), (3, 1));
+        // 按词频添加：run(202) apple(2695) ample(9000)
+        let order: Vec<String> = res
+            .added_ids
+            .iter()
+            .map(|&id| get_word(&c, id).unwrap().unwrap().word)
+            .collect();
+        assert_eq!(order, ["run", "apple", "ample"]);
+        let book = list_books(&c).unwrap();
+        assert_eq!(book.len(), 1);
+        assert_eq!((book[0].name.as_str(), book[0].words), ("四级", 4));
+        // 已有的 cat 也加进了单词本，内容不变
+        let cat2 = get_word(&c, cat.id).unwrap().unwrap();
+        assert_eq!(cat2.books.len(), 1);
+        assert_eq!(cat2.created_at, cat.created_at);
+        assert_eq!(list_presets(&c).unwrap()[0].owned, 4);
+
+        // 再导入一次：都已经有了，单词本不重复建
+        let res = import_preset(&c, "cet4", "四级", 200).unwrap();
+        assert_eq!((res.added, res.skipped), (0, 4));
+        assert_eq!(list_books(&c).unwrap().len(), 1);
+        // 没有的预设什么都不做
+        assert_eq!(import_preset(&c, "nope", "x", 300).unwrap().added, 0);
     }
 
     #[test]

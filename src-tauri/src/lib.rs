@@ -294,6 +294,23 @@ fn import_words(
         .map_err(|e| e.to_string())
 }
 
+/// 预设单词本（考试词汇）和词数
+#[tauri::command]
+fn list_presets(state: State<'_, AppState>) -> Result<Vec<db::Preset>, String> {
+    db::list_presets(&*state.conn()?).map_err(|e| e.to_string())
+}
+
+/// 一键导入预设单词本，单词本名字由前端按界面语言给
+#[tauri::command]
+fn import_preset(
+    state: State<'_, AppState>,
+    preset: String,
+    book: String,
+) -> Result<db::ImportResult, String> {
+    let book = db::normalize_book(&book).ok_or_else(|| "单词本名字不能为空".to_string())?;
+    db::import_preset(&*state.conn()?, &preset, &book, db::now_secs()).map_err(|e| e.to_string())
+}
+
 /// 隔天以上的复习次数（自动优化 FSRS 参数要够 `optimize::MIN_REVIEWS` 次）
 #[tauri::command]
 fn fsrs_review_count(state: State<'_, AppState>) -> Result<usize, String> {
@@ -370,6 +387,16 @@ pub fn run() {
                 .into());
             }
             db::attach_ecdict(&conn, &ecdict.to_string_lossy())?;
+            if conn
+                .query_row("SELECT 1 FROM ecdict.preset_word LIMIT 1", [], |_| Ok(()))
+                .is_err()
+            {
+                return Err(format!(
+                    "离线词库 {} 是旧版本，请重新运行 python scripts/build_ecdict.py",
+                    ecdict.display()
+                )
+                .into());
+            }
             app.manage(AppState {
                 db: Mutex::new(conn),
                 audio_dir,
@@ -405,6 +432,8 @@ pub fn run() {
             import_words,
             launched_at_login,
             fsrs_review_count,
+            list_presets,
+            import_preset,
             auto_optimize
         ])
         .run(tauri::generate_context!())

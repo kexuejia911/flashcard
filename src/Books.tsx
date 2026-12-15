@@ -4,15 +4,38 @@ import {
   Book,
   addWordToBook,
   createBook,
+  Preset,
   deleteBook,
   getReviewScope,
+  importPreset,
   listBooks,
+  listPresets,
   renameBook,
   setReviewScope,
 } from "./api";
 import { plural, t, trError } from "./i18n";
 
-type Msg = { book: number | null; text: string; error?: boolean };
+type Msg = { book: number | string | null; text: string; error?: boolean };
+
+/** 预设单词本，按显示顺序：标签、单词本名字、说明（和名字一样的不写） */
+const presetInfo = () => [
+  { id: "zk", name: t("中考", "Zhongkao"), desc: t("初中毕业考试", "Middle school exit exam (China)") },
+  { id: "gk", name: t("高考", "Gaokao"), desc: t("", "College entrance exam (China)") },
+  { id: "cet4", name: t("四级", "CET-4"), desc: t("大学英语四级", "College English Test Band 4") },
+  { id: "cet6", name: t("六级", "CET-6"), desc: t("大学英语六级", "College English Test Band 6") },
+  { id: "ky", name: t("考研", "Kaoyan"), desc: t("考研英语", "Postgraduate entrance exam (China)") },
+  { id: "ielts", name: t("雅思", "IELTS"), desc: "" },
+  { id: "toefl", name: t("托福", "TOEFL"), desc: "" },
+  { id: "gre", name: "GRE", desc: "" },
+  {
+    id: "uscis",
+    name: t("美国入籍考试", "US Citizenship"),
+    desc: t(
+      "美国移民局公布的入籍考试英语阅读、书写词汇",
+      "USCIS reading and writing vocabulary for the naturalization test",
+    ),
+  },
+];
 
 /** 单词本页：新建、改名、删除单词本，往单词本里加词，从单词本开始复习 */
 export default function BooksPage({
@@ -26,15 +49,16 @@ export default function BooksPage({
   onChanged: () => void;
 }) {
   const [books, setBooks] = useState<Book[] | null>(null);
+  const [presets, setPresets] = useState<Preset[]>([]);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   // 消息显示在对应的单词本下面；book 为 null 的显示在新建框下面
   const [msg, setMsg] = useState<Msg | null>(null);
 
   const reload = () =>
-    listBooks()
-      .then(setBooks)
-      .catch((e) => setMsg({ book: null, text: trError(e), error: true }));
+    Promise.all([listBooks().then(setBooks), listPresets().then(setPresets)]).catch((e) =>
+      setMsg({ book: null, text: trError(e), error: true }),
+    );
 
   useEffect(() => {
     reload();
@@ -56,8 +80,8 @@ export default function BooksPage({
     }
   }
 
-  /** 单词本里的操作：做完重新取列表；出错显示在这个单词本下面 */
-  async function run(book: number, action: () => Promise<string>) {
+  /** 单词本里的操作：做完重新取列表；出错显示在这个单词本（或预设）下面 */
+  async function run(book: number | string, action: () => Promise<string>) {
     setBusy(true);
     try {
       const text = await action();
@@ -135,7 +159,87 @@ export default function BooksPage({
           ))}
         </ul>
       )}
+
+      <h3 className="preset-title">{t("预设单词本", "Preset word lists")}</h3>
+      <p className="muted small">
+        {t(
+          "一键导入考试词汇：建一个同名的单词本，还没有的词按常用程度从高到低依次加入（新卡每天按上限放出，常用词先学），已有的词只加进单词本。",
+          "Import exam vocabulary in one click: a word list with the same name is created; words you don't have yet are added from most to least common (new cards are released daily up to your limit, so common words come first), and words you already have are just added to the list.",
+        )}
+      </p>
+      <ul className="book-list">
+        {presetInfo().map((info) => {
+          const p = presets.find((x) => x.preset === info.id);
+          if (!p) return null;
+          return (
+            <PresetCard
+              key={info.id}
+              name={info.name}
+              desc={info.desc}
+              preset={p}
+              busy={busy}
+              msg={msg && msg.book === info.id ? msg : null}
+              onImport={() =>
+                run(info.id, async () => {
+                  const r = await importPreset(info.id, info.name);
+                  return t(
+                    `已导入「${info.name}」：新加 ${r.added} 个词，${r.skipped} 个已有的词加进了单词本`,
+                    `Imported "${info.name}": ${plural(r.added, "new word")}, ${plural(r.skipped, "existing word")} added to the list`,
+                  );
+                })
+              }
+            />
+          );
+        })}
+      </ul>
     </>
+  );
+}
+
+function PresetCard({
+  name,
+  desc,
+  preset: p,
+  busy,
+  msg,
+  onImport,
+}: {
+  name: string;
+  desc: string;
+  preset: Preset;
+  busy: boolean;
+  msg: Msg | null;
+  onImport: () => Promise<boolean>;
+}) {
+  // 导入要点两次（第一次显示要加多少个词）
+  const [confirm, setConfirm] = useState(false);
+  const fresh = p.total - p.owned;
+  return (
+    <li className="book-card">
+      <div className="book-head">
+        <span className="preset-name">{name}</span>
+        <span className="book-meta">
+          {t(`${p.total} 个词`, plural(p.total, "word"))}
+          {p.owned > 0 && t(` · 已有 ${p.owned} 个`, ` · ${p.owned} already added`)}
+        </span>
+        <div className="actions">
+          <button
+            className={confirm ? undefined : "ghost"}
+            disabled={busy}
+            onClick={() => {
+              if (!confirm) return setConfirm(true);
+              setConfirm(false);
+              void onImport();
+            }}
+            onMouseLeave={() => setConfirm(false)}
+          >
+            {confirm ? t(`确认加入 ${fresh} 个新词`, `Add ${plural(fresh, "new word")}`) : t("导入", "Import")}
+          </button>
+        </div>
+      </div>
+      {desc && <p className="muted small preset-desc">{desc}</p>}
+      {msg && msg.text && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}
+    </li>
   );
 }
 

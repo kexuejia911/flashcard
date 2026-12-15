@@ -1,0 +1,118 @@
+# 美国入籍考试（英语部分）词汇：USCIS 官方公布的阅读词汇表和书写词汇表（两份合并去重）
+# 来源（美国联邦政府作品，公有领域）：
+#   Reading Vocabulary for the Naturalization Test (rev. 07/14)
+#   https://www.uscis.gov/sites/default/files/document/questions-and-answers/reading_vocab.txt
+#   Writing Vocabulary for the Naturalization Test (rev. 07/14)
+#   https://www.uscis.gov/sites/default/files/document/questions-and-answers/writing_vocab.txt
+# 整理：「state/states」这类拆成几个词；疑问词按小写；按离线词库 ECDICT 的词条写法调整：
+#   American Indians → American Indian；Washington, D.C. → Washington D.C.；
+#   Adams → John Adams（词库里的 ADAMS 是计算机术语）
+# 跳过：Father of Our Country（词库里没有）；50、100（表里已有 fifty、one hundred）
+# 一行一个，# 开头是注释。scripts/build_ecdict.py 读进 preset_word 表（预设名 uscis）
+
+# 阅读词汇
+Abraham Lincoln
+George Washington
+American flag
+Bill of Rights
+capital
+citizen
+city
+Congress
+country
+government
+President
+right
+Senators
+state
+states
+White House
+America
+United States
+U.S.
+Presidents' Day
+Memorial Day
+Flag Day
+Independence Day
+Labor Day
+Columbus Day
+Thanksgiving
+how
+what
+when
+where
+who
+why
+can
+come
+do
+does
+elects
+have
+has
+is
+are
+was
+be
+lives
+lived
+meet
+name
+pay
+vote
+want
+a
+for
+here
+in
+of
+on
+the
+to
+we
+colors
+dollar bill
+first
+largest
+many
+most
+north
+one
+people
+second
+south
+
+# 书写词汇（和阅读词汇重复的不再列）
+John Adams
+Lincoln
+Washington
+American Indian
+citizens
+Civil War
+flag
+free
+freedom of speech
+Alaska
+California
+Canada
+Delaware
+Mexico
+New York City
+Washington D.C.
+February
+May
+June
+July
+September
+October
+November
+elect
+meets
+and
+during
+blue
+fifty
+one hundred
+red
+taxes
+white

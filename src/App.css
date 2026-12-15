@@ -1617,3 +1617,18 @@ button.star.on {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
+
+/* 单词本页下面的预设单词本 */
+.preset-title {
+  margin: 32px 0 4px;
+  font-size: 16px;
+}
+
+.preset-name {
+  font-weight: 600;
+  font-size: 16px;
+}
+
+.book-card .preset-desc {
+  margin: 0;
+}
