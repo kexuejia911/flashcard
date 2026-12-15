@@ -43,7 +43,53 @@ export function endOfToday(): number {
   return Math.floor(d.getTime() / 1000);
 }
 
-export const reviewQueue = () => invoke<ReviewItem[]>("review_queue", { until: endOfToday() });
+/** 本地时间今天开始时刻（Unix 秒） */
+export function startOfToday(): number {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
+const NEW_LIMIT_KEY = "review.newLimit";
+export const DEFAULT_NEW_LIMIT = 20;
+
+/** 每日新词上限，存在 localStorage */
+export function getNewLimit(): number {
+  const n = Number(localStorage.getItem(NEW_LIMIT_KEY));
+  return localStorage.getItem(NEW_LIMIT_KEY) !== null && Number.isInteger(n) && n >= 0
+    ? n
+    : DEFAULT_NEW_LIMIT;
+}
+
+export function setNewLimit(n: number) {
+  localStorage.setItem(NEW_LIMIT_KEY, String(n));
+}
+
+export const reviewQueue = () =>
+  invoke<ReviewItem[]>("review_queue", {
+    since: startOfToday(),
+    until: endOfToday(),
+    newLimit: getNewLimit(),
+  });
+
+export interface Stats {
+  total: number;
+  newWords: number;
+  learning: number;
+  mastered: number;
+  todayReviews: number;
+  todayAgain: number;
+  todayNew: number;
+  totalReviews: number;
+  streak: number;
+  /** 最近 30 天每天复习次数，最后一个是今天 */
+  history: number[];
+  /** 未来 7 天每天到期数，第一个是今天 */
+  forecast: number[];
+}
+
+export const reviewStats = () =>
+  invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60 });
 
 export const reviewWord = (id: number, rating: 1 | 2 | 3 | 4) =>
   invoke<ReviewItem>("review_word", { id, rating });

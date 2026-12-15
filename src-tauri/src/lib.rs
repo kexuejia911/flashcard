@@ -175,12 +175,23 @@ impl From<Word> for ReviewItem {
 /// 取待复习队列。`until` 由前端传入（通常是本地时间今天结束的时刻），
 /// 这样今天内到期的词今天都能复习到。
 #[tauri::command]
-fn review_queue(state: State<'_, AppState>, until: i64) -> Result<Vec<ReviewItem>, String> {
-    let words = db::review_queue(&*state.conn()?, until).map_err(|e| e.to_string())?;
+fn review_queue(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    new_limit: Option<i64>,
+) -> Result<Vec<ReviewItem>, String> {
+    let words =
+        db::review_queue(&*state.conn()?, since, until, new_limit).map_err(|e| e.to_string())?;
     Ok(words.into_iter().map(ReviewItem::from).collect())
 }
 
 /// 给单词打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
+#[tauri::command]
+fn review_stats(state: State<'_, AppState>, utc_offset: i64) -> Result<db::Stats, String> {
+    db::stats(&*state.conn()?, db::now_secs(), utc_offset).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn review_word(state: State<'_, AppState>, id: i64, rating: u8) -> Result<ReviewItem, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
@@ -259,6 +270,7 @@ pub fn run() {
             delete_word,
             review_queue,
             review_word,
+            review_stats,
             export_words,
             import_words
         ])

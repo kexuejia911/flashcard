@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ReviewItem, formatDuration, playWord, reviewQueue, reviewWord, speak } from "./api";
+import {
+  ReviewItem,
+  Stats,
+  formatDuration,
+  getNewLimit,
+  playWord,
+  reviewQueue,
+  reviewStats,
+  reviewWord,
+  speak,
+} from "./api";
 
 type Rating = 1 | 2 | 3 | 4;
 
@@ -27,6 +37,13 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   }, []);
 
   const current = queue?.[0] ?? null;
+
+  // 队列空了再取一次统计，用来说明"新词名额用完了"
+  const [stats, setStats] = useState<Stats | null>(null);
+  const empty = queue !== null && queue.length === 0;
+  useEffect(() => {
+    if (empty) reviewStats().then(setStats, () => {});
+  }, [empty]);
 
   // 每出现一张卡（包括因"重来"再次出现的同一个词）自动读一遍
   const [turn, setTurn] = useState(0);
@@ -92,15 +109,23 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
   }
 
   if (!current) {
+    const waiting = stats?.newWords ?? 0;
     return (
       <div className="review-done">
-        {doneCount > 0 ? (
+        {doneCount > 0 && (
           <>
             <div className="big">🎉</div>
             <p>今天的复习完成了，共复习 {doneCount} 个单词。</p>
           </>
+        )}
+        {waiting > 0 ? (
+          <p className="hint">
+            今天的新词名额（{getNewLimit()} 个）已经用完，还有 {waiting} 个新词明天再学。
+            <br />
+            想多学一些，可以在「统计」页调高每日新词上限。
+          </p>
         ) : (
-          <p>现在没有要复习的单词。去「单词」页添加一些吧。</p>
+          doneCount === 0 && stats && <p>现在没有要复习的单词。去「单词」页添加一些吧。</p>
         )}
       </div>
     );

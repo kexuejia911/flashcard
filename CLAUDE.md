@@ -31,12 +31,13 @@
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
 - `src-tauri/src/transfer.rs`：导入导出的格式转换（JSON 备份、CSV 读写、GBK 识别），纯函数 + 单测
-- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / export_words / import_words`，以及联网补全逻辑 `complete()`
+- `src-tauri/src/lib.rs`：Tauri 命令 `list_words / add_word / update_word / delete_word / complete_word / get_audio / review_queue / review_word / review_stats / export_words / import_words`，以及联网补全逻辑 `complete()`
 - `src/api.ts`：前端调用封装、播放逻辑（mp3 字节经 `get_audio` 取回，转成 Blob 播放）、时间格式化、搜索匹配
 - `src/App.tsx`：顶部「单词 / 复习」标签切换
 - `src/WordList.tsx`：单词列表、添加删除、行内编辑（`EditRow`）、搜索
 - `src/Review.tsx`：复习界面、快捷键、例句高亮
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
+- `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）和每日新词上限设置
 
 ## 数据模型（schema 版本 3）
 
@@ -71,13 +72,14 @@
 - 新词：困难 1 天、良好 2 天、简单 4 天；之后困难 ×1.2、良好 ×ease、简单 ×ease×1.3，并保证四个按钮的间隔严格递增
 - 重来：10 分钟后再出现，ease 减 0.2，ease 最低 1.3
 - 队列由前端传入 `until`（本地时间今天结束的时刻），这样今天内到期的词当天都能复习
-- 队列顺序：已到期的词按到期时间排在前面，然后是全部新词；"重来"的词放回队尾
+- 队列顺序：已到期的词按到期时间排在前面，然后是新词（按添加顺序）；"重来"的词放回队尾
+- 每日新词上限：前端存在 localStorage `review.newLimit`（默认 20），随 `review_queue` 传入 `newLimit` 和今天开始时刻 `since`；放出的新词数 = 上限 − 今天第一次复习的单词数（`db::new_learned_since`，按 `review_log` 里每个词最早的复习时间算）。没有单独的设置表
+- 统计 `db::stats`：前端传本地时区偏移 `utcOffset`（秒），Rust 侧按本地日期分天。"已掌握"= `interval_days >= 21`（`MASTERED_DAYS`）；连续天数今天没复习时从昨天往前数
 
 ## 待做（大致顺序）
 
-1. 每日新词上限（导入大量单词后尤其需要）、复习统计
-2. 调度可以考虑换成 FSRS
-3. 图片（用户暂时不要）
+1. 调度可以考虑换成 FSRS
+2. 图片（用户暂时不要）
 
 ## 常用命令
 

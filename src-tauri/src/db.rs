@@ -257,15 +257,125 @@ pub fn delete_word(conn: &Connection, id: i64) -> rusqlite::Result<Option<Word>>
     Ok(w)
 }
 
+/// `since` 之后第一次复习的单词数（也就是今天学了几个新词）。
+pub fn new_learned_since(conn: &Connection, since: i64) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM (SELECT word_id FROM review_log GROUP BY word_id HAVING MIN(reviewed_at) >= ?1)",
+        [since],
+        |r| r.get(0),
+    )
+}
+
 /// 待复习队列：到期时间 ≤ `until` 的词（最早到期的在前），然后是从没复习过的新词（先加的在前）。
-pub fn review_queue(conn: &Connection, until: i64) -> rusqlite::Result<Vec<Word>> {
+/// `new_limit` 是每天新词上限：减去 `since`（今天开始）以来已经学过的新词数，剩下几个就放几个新词；`None` 表示不限。
+pub fn review_queue(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+    new_limit: Option<i64>,
+) -> rusqlite::Result<Vec<Word>> {
     let mut stmt = conn.prepare(&format!(
-        "{SELECT_WORD}
-         WHERE rs.due_at IS NULL OR rs.due_at <= ?1
-         ORDER BY rs.due_at IS NULL, rs.due_at, w.created_at, w.id"
+        "{SELECT_WORD} WHERE rs.due_at <= ?1 ORDER BY rs.due_at, w.id"
     ))?;
-    let rows = stmt.query_map([until], row_to_word)?;
-    rows.collect()
+    let mut out: Vec<Word> = stmt.query_map([until], row_to_word)?.collect::<Result<_, _>>()?;
+
+    let room = match new_limit {
+        Some(n) => (n - new_learned_since(conn, since)?).max(0),
+        None => -1, // SQLite 里 LIMIT -1 表示不限
+    };
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT_WORD} WHERE rs.word_id IS NULL ORDER BY w.created_at, w.id LIMIT ?1"
+    ))?;
+    for w in stmt.query_map([room], row_to_word)? {
+        out.push(w?);
+    }
+    Ok(out)
+}
+
+/// 复习统计
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub total: i64,
+    /// 还没学过的新词
+    pub new_words: i64,
+    /// 学习中（间隔 < 21 天）
+    pub learning: i64,
+    /// 已掌握（间隔 ≥ 21 天）
+    pub mastered: i64,
+    pub today_reviews: i64,
+    /// 今天"重来"的次数
+    pub today_again: i64,
+    /// 今天第一次学的新词数
+    pub today_new: i64,
+    pub total_reviews: i64,
+    /// 连续打卡天数（今天还没复习的话，从昨天往前数）
+    pub streak: i64,
+    /// 最近 30 天每天的复习次数，最后一个是今天
+    pub history: Vec<i64>,
+    /// 未来 7 天每天到期的词数，第一个是今天（含已过期的）
+    pub forecast: Vec<i64>,
+}
+
+pub const MASTERED_DAYS: i64 = 21;
+const DAY: i64 = 86_400;
+
+/// `utc_offset` 是本地时区相对 UTC 的秒数（东八区为 28800），用来按本地日期分天。
+pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<Stats> {
+    let day = |t: i64| (t + utc_offset).div_euclid(DAY);
+    let today = day(now);
+    let today_start = today * DAY - utc_offset;
+    let mut s = Stats::default();
+
+    conn.query_row(
+        "SELECT COUNT(*),
+                COALESCE(SUM(rs.word_id IS NULL), 0),
+                COALESCE(SUM(rs.interval_days < ?1), 0),
+                COALESCE(SUM(rs.interval_days >= ?1), 0)
+         FROM words w LEFT JOIN review_state rs ON rs.word_id = w.id",
+        [MASTERED_DAYS],
+        |r| {
+            s.total = r.get(0)?;
+            s.new_words = r.get(1)?;
+            s.learning = r.get(2)?;
+            s.mastered = r.get(3)?;
+            Ok(())
+        },
+    )?;
+
+    // 按本地日期汇总复习日志
+    let mut per_day = std::collections::BTreeMap::new();
+    let mut stmt = conn.prepare("SELECT reviewed_at, rating FROM review_log")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u8>(1)?)))?;
+    for row in rows {
+        let (t, rating) = row?;
+        let d = day(t);
+        *per_day.entry(d).or_insert(0) += 1;
+        s.total_reviews += 1;
+        if d == today {
+            s.today_reviews += 1;
+            if rating == 1 {
+                s.today_again += 1;
+            }
+        }
+    }
+    s.today_new = new_learned_since(conn, today_start)?;
+    s.history = (today - 29..=today).map(|d| *per_day.get(&d).unwrap_or(&0)).collect();
+    let mut d = if per_day.contains_key(&today) { today } else { today - 1 };
+    while per_day.contains_key(&d) {
+        s.streak += 1;
+        d -= 1;
+    }
+
+    s.forecast = vec![0; 7];
+    let mut stmt = conn.prepare("SELECT due_at FROM review_state")?;
+    for due in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+        let i = (day(due?) - today).max(0);
+        if i < 7 {
+            s.forecast[i as usize] += 1;
+        }
+    }
+    Ok(s)
 }
 
 /// 保存一次复习：更新调度状态并记一条日志。
@@ -579,13 +689,73 @@ mod tests {
         save_review(&c, due_b.id, &state(1), 200, 3, 0).unwrap();
         save_review(&c, due_a.id, &state(1), 100, 3, 0).unwrap();
 
-        let q: Vec<String> = review_queue(&c, 500)
+        let q: Vec<String> = review_queue(&c, 0, 500, None)
             .unwrap()
             .into_iter()
             .map(|w| w.word)
             .collect();
         assert_eq!(q, vec!["dueA", "dueB", "new1"]);
-        assert_eq!(review_queue(&c, 1000).unwrap().len(), 4);
+        assert_eq!(review_queue(&c, 0, 1000, None).unwrap().len(), 4);
+    }
+
+    fn names(ws: Vec<Word>) -> Vec<String> {
+        ws.into_iter().map(|w| w.word).collect()
+    }
+
+    #[test]
+    fn queue_respects_daily_new_limit() {
+        let c = mem();
+        for w in ["a", "b", "c", "d"] {
+            add_word(&c, w, "", "").unwrap();
+        }
+        // 上限 2：只放前两个新词
+        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "b"]);
+        // 今天学了 a（a 变成 10 分钟后到期的复习词），新词名额还剩 1
+        save_review(&c, 1, &state(0), 1600, 1, 1000).unwrap();
+        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "b"]);
+        // 昨天学的不占今天的名额
+        save_review(&c, 2, &state(1), 9999, 3, 500).unwrap();
+        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "c"]);
+        // 上限 0：不出新词；不限：全部新词
+        assert_eq!(names(review_queue(&c, 1000, 5000, Some(0)).unwrap()), vec!["a"]);
+        assert_eq!(names(review_queue(&c, 1000, 5000, None).unwrap()), vec!["a", "c", "d"]);
+    }
+
+    #[test]
+    fn stats_counts_by_local_day() {
+        let c = mem();
+        for w in ["a", "b", "c", "d"] {
+            add_word(&c, w, "", "").unwrap();
+        }
+        // 东八区。本地 第 100 天 08:00 = UTC 第 100 天 00:00
+        let off = 8 * 3600;
+        let today0 = 100 * DAY - off; // 本地今天零点
+        let now = today0 + 12 * 3600;
+        // 前天、昨天、今天各复习过；a 已掌握，b 学习中且明天到期，c 今天第一次学
+        save_review(&c, 1, &state(30), now + 30 * DAY, 3, today0 - 2 * DAY + 60).unwrap();
+        save_review(&c, 2, &state(1), today0 - 1, 3, today0 - DAY + 60).unwrap();
+        save_review(&c, 2, &state(2), today0 + DAY + 5, 3, today0 + 60).unwrap();
+        save_review(&c, 3, &state(0), now + 600, 1, now - 60).unwrap();
+
+        let s = stats(&c, now, off).unwrap();
+        assert_eq!((s.total, s.new_words, s.learning, s.mastered), (4, 1, 2, 1));
+        assert_eq!((s.today_reviews, s.today_again, s.today_new), (2, 1, 1));
+        assert_eq!((s.total_reviews, s.streak), (4, 3));
+        assert_eq!(s.history.len(), 30);
+        assert_eq!(&s.history[27..], &[1, 1, 2]);
+        assert_eq!(s.forecast, vec![1, 1, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn streak_counts_from_yesterday_and_breaks_on_gap() {
+        let c = mem();
+        add_word(&c, "a", "", "").unwrap();
+        let now = 50 * DAY + 3600;
+        // 昨天、前天复习过，今天还没有；四天前也有但中间断了
+        for d in [1, 2, 4] {
+            save_review(&c, 1, &state(1), now + DAY, 3, now - d * DAY).unwrap();
+        }
+        assert_eq!(stats(&c, now, 0).unwrap().streak, 2);
     }
 
     #[test]
