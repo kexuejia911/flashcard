@@ -31,111 +31,52 @@ pub struct Word {
     pub srs: Option<SrsState>,
 }
 
-/// 当前表结构版本
-pub const SCHEMA_VERSION: i64 = 5;
+/// 表结构版本。第一次发布前不写迁移：表结构有变化就直接改下面的建表语句
+/// （本地旧库先导出 JSON 备份，删掉 flashcard.db，再导入）。
+pub const SCHEMA_VERSION: i64 = 1;
 
-/// 打开数据库后调用：按 `PRAGMA user_version` 逐步迁移表结构。
-pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    migrate_to(conn, SCHEMA_VERSION)
-}
-
-/// 迁移到指定版本（单测里用来造旧版本数据库）。
-fn migrate_to(conn: &Connection, target: i64) -> rusqlite::Result<()> {
+/// 打开数据库后调用：新库建表。
+pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 && target >= 1 {
-        conn.execute_batch(
-            "CREATE TABLE words (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                word        TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                pos         TEXT NOT NULL DEFAULT '',
-                note        TEXT NOT NULL DEFAULT '',
-                audio_file  TEXT,
-                created_at  INTEGER NOT NULL
-            );
-            PRAGMA user_version = 1;",
-        )?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
     }
-    if version < 2 && target >= 2 {
-        conn.execute_batch(
-            "CREATE TABLE review_state (
-                word_id        INTEGER PRIMARY KEY REFERENCES words(id),
-                due_at         INTEGER NOT NULL,
-                reps           INTEGER NOT NULL,
-                lapses         INTEGER NOT NULL,
-                ease           REAL    NOT NULL,
-                interval_days  INTEGER NOT NULL
-            );
-            CREATE INDEX idx_review_state_due ON review_state(due_at);
-            CREATE TABLE review_log (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                word_id      INTEGER NOT NULL,
-                rating       INTEGER NOT NULL,
-                reviewed_at  INTEGER NOT NULL
-            );
-            CREATE INDEX idx_review_log_word ON review_log(word_id);
-            PRAGMA user_version = 2;",
-        )?;
-    }
-    if version < 3 && target >= 3 {
-        conn.execute_batch(
-            "ALTER TABLE words ADD COLUMN meaning    TEXT NOT NULL DEFAULT '';
-            ALTER TABLE words ADD COLUMN example    TEXT NOT NULL DEFAULT '';
-            ALTER TABLE words ADD COLUMN example_zh TEXT NOT NULL DEFAULT '';
-            PRAGMA user_version = 3;",
-        )?;
-    }
-    if version < 4 && target >= 4 {
-        migrate_v4(conn)?;
-    }
-    if version < 5 && target >= 5 {
-        // v5：加学习阶段（1 学习中 / 2 复习 / 3 重新学习）和步骤，规则同 srs::Phase::infer
-        conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE review_state ADD COLUMN phase INTEGER NOT NULL DEFAULT 2;
-             ALTER TABLE review_state ADD COLUMN step  INTEGER NOT NULL DEFAULT 0;
-             UPDATE review_state SET phase = CASE
-                WHEN interval_days > 0 THEN 2 WHEN lapses > 0 THEN 3 ELSE 1 END;
-             PRAGMA user_version = 5;
-             COMMIT;",
-        )?;
-    }
-    Ok(())
-}
-
-/// v4：调度从 SM-2 换成 FSRS。加 stability / difficulty / last_review，把旧进度换算过来，去掉 ease。
-fn migrate_v4(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch("BEGIN")?;
-    let res = (|| {
-        conn.execute_batch(
-            "ALTER TABLE review_state ADD COLUMN stability   REAL    NOT NULL DEFAULT 1;
-             ALTER TABLE review_state ADD COLUMN difficulty  REAL    NOT NULL DEFAULT 5;
-             ALTER TABLE review_state ADD COLUMN last_review INTEGER NOT NULL DEFAULT 0;",
-        )?;
-        let old: Vec<(i64, f64, i64, i64, Option<i64>)> = conn
-            .prepare(
-                "SELECT rs.word_id, rs.ease, rs.interval_days, rs.due_at,
-                        (SELECT MAX(reviewed_at) FROM review_log l WHERE l.word_id = rs.word_id)
-                 FROM review_state rs",
-            )?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-            .collect::<Result<_, _>>()?;
-        for (id, ease, interval, due_at, last_log) in old {
-            let (stability, difficulty) = crate::srs::from_sm2(ease, interval);
-            let last_review = last_log.unwrap_or(due_at - interval * crate::srs::DAY);
-            conn.execute(
-                "UPDATE review_state SET stability = ?2, difficulty = ?3, last_review = ?4 WHERE word_id = ?1",
-                params![id, stability, difficulty, last_review],
-            )?;
-        }
-        conn.execute_batch("ALTER TABLE review_state DROP COLUMN ease; PRAGMA user_version = 4;")
-    })();
-    match res {
-        Ok(()) => conn.execute_batch("COMMIT"),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    conn.execute_batch(
+        "BEGIN;
+        CREATE TABLE words (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            word        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+            pos         TEXT    NOT NULL DEFAULT '',
+            note        TEXT    NOT NULL DEFAULT '',
+            meaning     TEXT    NOT NULL DEFAULT '',
+            example     TEXT    NOT NULL DEFAULT '',
+            example_zh  TEXT    NOT NULL DEFAULT '',
+            audio_file  TEXT,
+            created_at  INTEGER NOT NULL
+        );
+        CREATE TABLE review_state (
+            word_id        INTEGER PRIMARY KEY REFERENCES words(id),
+            due_at         INTEGER NOT NULL,
+            phase          INTEGER NOT NULL,  -- 1 学习中 / 2 复习 / 3 重新学习
+            step           INTEGER NOT NULL,
+            reps           INTEGER NOT NULL,
+            lapses         INTEGER NOT NULL,
+            stability      REAL    NOT NULL,
+            difficulty     REAL    NOT NULL,
+            interval_days  INTEGER NOT NULL,
+            last_review    INTEGER NOT NULL
+        );
+        CREATE INDEX idx_review_state_due ON review_state(due_at);
+        CREATE TABLE review_log (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            word_id      INTEGER NOT NULL,
+            rating       INTEGER NOT NULL,
+            reviewed_at  INTEGER NOT NULL
+        );
+        CREATE INDEX idx_review_log_word ON review_log(word_id);
+        PRAGMA user_version = 1;
+        COMMIT;",
+    )
 }
 
 pub fn now_secs() -> i64 {
@@ -340,7 +281,9 @@ pub fn review_queue(
     let mut stmt = conn.prepare(&format!(
         "{SELECT_WORD} WHERE rs.due_at <= ?1 ORDER BY rs.due_at, w.id"
     ))?;
-    let mut out: Vec<Word> = stmt.query_map([until], row_to_word)?.collect::<Result<_, _>>()?;
+    let mut out: Vec<Word> = stmt
+        .query_map([until], row_to_word)?
+        .collect::<Result<_, _>>()?;
 
     let room = match new_limit {
         Some(n) => (n - new_learned_since(conn, since)?).max(0),
@@ -427,8 +370,14 @@ pub fn stats(conn: &Connection, now: i64, utc_offset: i64) -> rusqlite::Result<S
         }
     }
     s.today_new = new_learned_since(conn, today_start)?;
-    s.history = (today - 29..=today).map(|d| *per_day.get(&d).unwrap_or(&0)).collect();
-    let mut d = if per_day.contains_key(&today) { today } else { today - 1 };
+    s.history = (today - 29..=today)
+        .map(|d| *per_day.get(&d).unwrap_or(&0))
+        .collect();
+    let mut d = if per_day.contains_key(&today) {
+        today
+    } else {
+        today - 1
+    };
     while per_day.contains_key(&d) {
         s.streak += 1;
         d -= 1;
@@ -578,13 +527,17 @@ mod tests {
 
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        migrate(&c).unwrap();
+        init_schema(&c).unwrap();
         c
     }
 
     fn state(interval_days: i64) -> SrsState {
         SrsState {
-            phase: Phase::infer(interval_days, 0),
+            phase: if interval_days > 0 {
+                Phase::Review
+            } else {
+                Phase::Learning
+            },
             step: 0,
             reps: 1,
             lapses: 0,
@@ -596,66 +549,13 @@ mod tests {
     }
 
     #[test]
-    fn migrate_is_idempotent() {
+    fn init_schema_is_idempotent() {
         let c = mem();
-        migrate(&c).unwrap();
+        init_schema(&c).unwrap();
         let v: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn migrates_sm2_progress_to_fsrs() {
-        let c = Connection::open_in_memory().unwrap();
-        migrate_to(&c, 3).unwrap();
-        c.execute_batch(
-            "INSERT INTO words (word, created_at) VALUES ('seen', 1), ('logged', 1), ('fresh', 1);
-             INSERT INTO review_state (word_id, due_at, reps, lapses, ease, interval_days)
-                VALUES (1, 2000000, 3, 1, 2.5, 20), (2, 900000, 1, 0, 1.3, 0);
-             INSERT INTO review_log (word_id, rating, reviewed_at) VALUES (2, 1, 899400);",
-        )
-        .unwrap();
-        migrate(&c).unwrap();
-        let ws = list_words(&c).unwrap();
-        let get = |w: &str| ws.iter().find(|x| x.word == w).unwrap().clone();
-
-        let seen = get("seen").srs.unwrap();
-        assert_eq!((seen.reps, seen.lapses, seen.interval_days), (3, 1, 20));
-        assert_eq!(seen.stability, 20.0);
-        assert!((seen.difficulty - 5.28).abs() < 0.01);
-        // 没有日志时，上次复习时间按 到期 − 间隔 推算
-        assert_eq!(seen.last_review, 2000000 - 20 * 86400);
-        assert_eq!(get("seen").due_at, Some(2000000));
-
-        assert_eq!(seen.phase, Phase::Review);
-
-        let logged = get("logged").srs.unwrap();
-        assert_eq!((logged.stability, logged.difficulty, logged.last_review), (1.0, 10.0, 899400));
-        // 间隔 0、没忘过：当作还在学习步骤里
-        assert_eq!((logged.phase, logged.step), (Phase::Learning, 0));
-        assert_eq!(get("fresh").srs, None);
-        // ease 列已去掉
-        assert!(c.prepare("SELECT ease FROM review_state").is_err());
-    }
-
-    #[test]
-    fn migrates_from_v1_keeping_words() {
-        let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(
-            "CREATE TABLE words (id INTEGER PRIMARY KEY AUTOINCREMENT,
-                word TEXT NOT NULL UNIQUE COLLATE NOCASE, pos TEXT NOT NULL DEFAULT '',
-                note TEXT NOT NULL DEFAULT '', audio_file TEXT, created_at INTEGER NOT NULL);
-             INSERT INTO words (word, created_at) VALUES ('old', 1);
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-        migrate(&c).unwrap();
-        let ws = list_words(&c).unwrap();
-        assert_eq!(ws.len(), 1);
-        assert_eq!(ws[0].word, "old");
-        assert_eq!(ws[0].srs, None);
-        assert_eq!((ws[0].meaning.as_str(), ws[0].example.as_str()), ("", ""));
     }
 
     #[test]
@@ -827,16 +727,31 @@ mod tests {
             add_word(&c, w, "", "").unwrap();
         }
         // 上限 2：只放前两个新词
-        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "b"]);
+        assert_eq!(
+            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            vec!["a", "b"]
+        );
         // 今天学了 a（a 变成 10 分钟后到期的复习词），新词名额还剩 1
         save_review(&c, 1, &state(0), 1600, 1, 1000).unwrap();
-        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "b"]);
+        assert_eq!(
+            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            vec!["a", "b"]
+        );
         // 昨天学的不占今天的名额
         save_review(&c, 2, &state(1), 9999, 3, 500).unwrap();
-        assert_eq!(names(review_queue(&c, 1000, 5000, Some(2)).unwrap()), vec!["a", "c"]);
+        assert_eq!(
+            names(review_queue(&c, 1000, 5000, Some(2)).unwrap()),
+            vec!["a", "c"]
+        );
         // 上限 0：不出新词；不限：全部新词
-        assert_eq!(names(review_queue(&c, 1000, 5000, Some(0)).unwrap()), vec!["a"]);
-        assert_eq!(names(review_queue(&c, 1000, 5000, None).unwrap()), vec!["a", "c", "d"]);
+        assert_eq!(
+            names(review_queue(&c, 1000, 5000, Some(0)).unwrap()),
+            vec!["a"]
+        );
+        assert_eq!(
+            names(review_queue(&c, 1000, 5000, None).unwrap()),
+            vec!["a", "c", "d"]
+        );
     }
 
     #[test]
@@ -857,7 +772,10 @@ mod tests {
 
         let s = stats(&c, now, off).unwrap();
         // c 选了重来，还在学习步骤里；b 已进入复习
-        assert_eq!((s.total, s.new_words, s.learning, s.young, s.mastered), (4, 1, 1, 1, 1));
+        assert_eq!(
+            (s.total, s.new_words, s.learning, s.young, s.mastered),
+            (4, 1, 1, 1, 1)
+        );
         assert_eq!((s.today_reviews, s.today_again, s.today_new), (2, 1, 1));
         assert_eq!((s.total_reviews, s.streak), (4, 3));
         assert_eq!(s.history.len(), 30);
@@ -883,7 +801,11 @@ mod tests {
         let c = mem();
         add_word(&c, "Apple", "", "").unwrap();
         let entries = vec![
-            Entry { word: "apple".into(), meaning: "不应覆盖".into(), ..Default::default() },
+            Entry {
+                word: "apple".into(),
+                meaning: "不应覆盖".into(),
+                ..Default::default()
+            },
             Entry {
                 word: "cat".into(),
                 meaning: "猫".into(),
@@ -891,29 +813,48 @@ mod tests {
                 review: Some(ReviewBackup {
                     due_at: 777,
                     reps: 3,
-                    stability: Some(8.5),
-                    difficulty: Some(4.0),
+                    phase: 2,
+                    stability: 8.5,
+                    difficulty: 4.0,
                     interval_days: 8,
-                    last_review: Some(100),
+                    last_review: 100,
                     ..Default::default()
                 }),
                 ..Default::default()
             },
-            Entry { word: "dog".into(), ..Default::default() },
+            Entry {
+                word: "dog".into(),
+                ..Default::default()
+            },
         ];
         let r = import_entries(&c, &entries, 1000).unwrap();
         assert_eq!((r.added, r.skipped, r.with_progress), (2, 1, 1));
         assert_eq!(r.added_ids.len(), 2);
 
         let cat = get_word(&c, r.added_ids[0]).unwrap().unwrap();
-        assert_eq!((cat.word.as_str(), cat.meaning.as_str(), cat.created_at), ("cat", "猫", 42));
+        assert_eq!(
+            (cat.word.as_str(), cat.meaning.as_str(), cat.created_at),
+            ("cat", "猫", 42)
+        );
         assert_eq!(cat.due_at, Some(777));
         let st = cat.srs.unwrap();
-        assert_eq!((st.interval_days, st.stability, st.difficulty, st.last_review), (8, 8.5, 4.0, 100));
+        assert_eq!(
+            (
+                st.interval_days,
+                st.stability,
+                st.difficulty,
+                st.last_review
+            ),
+            (8, 8.5, 4.0, 100)
+        );
         assert_eq!(st.phase, Phase::Review);
         let dog = get_word(&c, r.added_ids[1]).unwrap().unwrap();
         assert_eq!((dog.created_at, dog.srs), (1000, None));
-        let apple = list_words(&c).unwrap().into_iter().find(|w| w.word == "Apple").unwrap();
+        let apple = list_words(&c)
+            .unwrap()
+            .into_iter()
+            .find(|w| w.word == "Apple")
+            .unwrap();
         assert_eq!(apple.meaning, "");
     }
 }

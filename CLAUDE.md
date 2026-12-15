@@ -26,7 +26,7 @@
 
 ## 代码结构
 
-- `src-tauri/src/db.rs`：表结构迁移、增删改查、复习队列。函数只依赖 `&Connection`，用内存库做单测
+- `src-tauri/src/db.rs`：建表（`init_schema`）、增删改查、复习队列。函数只依赖 `&Connection`，用内存库做单测
 - `src-tauri/src/srs.rs`：FSRS 调度纯函数 + 单测
 - `src-tauri/src/audio.rs`：下载真人发音
 - `src-tauri/src/dict.rs`：查词典取释义和例句。解析 `parse()` 是纯函数，有单测
@@ -39,13 +39,13 @@
 - `src/Transfer.tsx`：导入导出面板（用 `@tauri-apps/plugin-dialog` 选文件，读写文件在 Rust 侧）
 - `src/Stats.tsx`：统计页（数字卡片、进度条、CSS 柱状图，没用图表库）和每日新词上限设置
 
-## 数据模型（schema 版本 5）
+## 数据模型
 
 - `words(id, word UNIQUE NOCASE, pos, note, audio_file, created_at, meaning, example, example_zh)`
-- `review_state(word_id PK, due_at, reps, lapses, interval_days, stability, difficulty, last_review, phase, step)`：没有行就是新词。v4 从 SM-2 迁移过来（`ease` 列已删除，换算见 `srs::from_sm2`）；v5 加 `phase`（1 学习中 / 2 复习 / 3 重新学习）和 `step`，旧数据按 `srs::Phase::infer` 推断
+- `review_state(word_id PK, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：没有行就是新词。`phase` 1 学习中 / 2 复习 / 3 重新学习
 - `review_log(id, word_id, rating 1-4, reviewed_at)`
 - 删除单词时，在同一个事务里一并删除 `review_state` 和 `review_log`
-- 改表结构时在 `db::migrate` 里按 `PRAGMA user_version` 加一个新版本迁移，**不要破坏已有用户数据**，并补一条"从旧版本迁移"的单测
+- **第一次发布前不写迁移**（用户决定）：表结构有变化就直接改 `db::init_schema` 里的建表语句，`SCHEMA_VERSION` 保持 1。本地旧库：先导出 JSON 备份，删掉 `flashcard.db`，重启后再导入（复习日志会丢）。发布之后再按 `PRAGMA user_version` 加迁移
 
 ## 外部接口（都是有道网页版的非官方接口）
 
@@ -62,7 +62,7 @@
 ## 导入导出要点
 
 - 文件路径由前端的系统对话框拿到，传给 Rust 命令；格式按扩展名判断（`.json` 备份，其余按表格）
-- JSON 备份格式：`{ app: "flashcard", version: 2, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null }] }`；也接受直接是单词数组，以及 1 版备份（review 里是 `ease`，导入时换算）。不含 `review_log` 和 mp3
+- JSON 备份格式：`{ app: "flashcard", version: 1, exportedAt, words: [{ word, pos, meaning, example, exampleZh, note, createdAt, review: { dueAt, reps, lapses, intervalDays, stability, difficulty, lastReview, phase, step } | null }] }`；也接受直接是单词数组。发布前格式可以直接改，不做旧版兼容。不含 `review_log` 和 mp3
 - CSV 导出：UTF-8 带 BOM、CRLF、中文表头。导入：有能认出"单词"列的表头就按表头认列，否则第 1 列单词、第 2 列释义；Tab 分隔自动识别；不是 UTF-8 就按 GBK 解
 - `db::import_entries` 整批一个事务，`INSERT OR IGNORE` 跳过已有单词（不覆盖），文件内重复只保留第一个
 - 导入后由前端逐个调用 `complete_word` 补全，连续失败 3 次就当作没联网，停下来
@@ -78,7 +78,6 @@
 - 保证四个按钮的间隔严格递增（困难 < 良好 < 简单），间隔上限 100 年
 - 没做间隔随机抖动（fuzz）：预览和实际调度是分开算的，要做得用确定性的种子
 - 调度依赖当前时间（距上次复习多久），所以 `srs::schedule` 要传 `now`
-- 旧 SM-2 进度换算：S = 原间隔（至少 1 天），D 由 ease 线性换算（2.5 ≈ 新词选良好的难度 5.28，越低越难）
 - 队列由前端传入 `until`（本地时间今天结束的时刻），这样今天内到期的词当天都能复习
 - 队列顺序：已到期的词按到期时间排在前面，然后是新词（按添加顺序）；"重来"的词放回队尾
 - 每日新词上限：前端存在 localStorage `review.newLimit`（默认 20），随 `review_queue` 传入 `newLimit` 和今天开始时刻 `since`；放出的新词数 = 上限 − 今天第一次复习的单词数（`db::new_learned_since`，按 `review_log` 里每个词最早的复习时间算）。没有单独的设置表

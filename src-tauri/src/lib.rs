@@ -236,7 +236,7 @@ pub fn run() {
             let audio_dir = data_dir.join("audio");
             std::fs::create_dir_all(&audio_dir)?;
             let conn = Connection::open(data_dir.join("flashcard.db"))?;
-            db::migrate(&conn)?;
+            db::init_schema(&conn)?;
             app.manage(AppState {
                 db: Mutex::new(conn),
                 audio_dir,

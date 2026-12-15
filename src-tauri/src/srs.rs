@@ -51,17 +51,6 @@ impl Phase {
             _ => Phase::Review,
         }
     }
-
-    /// 旧数据没有阶段时的推断：有间隔的是复习；间隔为 0（刚选过重来）的，忘过的算重学，否则算学习
-    pub fn infer(interval_days: i64, lapses: i64) -> Phase {
-        if interval_days > 0 {
-            Phase::Review
-        } else if lapses > 0 {
-            Phase::Relearning
-        } else {
-            Phase::Learning
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -143,7 +132,11 @@ fn forget_stability(d: f64, s: f64, r: f64) -> f64 {
 fn short_term_stability(s: f64, rating: Rating) -> f64 {
     let next = s * (W[17] * (rating.g() - 3.0 + W[18])).exp();
     // 当天再答对，稳定性不该下降
-    if rating >= Rating::Good { next.max(s) } else { next }
+    if rating >= Rating::Good {
+        next.max(s)
+    } else {
+        next
+    }
 }
 
 /// 稳定性对应的间隔（天）
@@ -254,14 +247,6 @@ pub fn previews(prev: Option<&SrsState>, now: i64) -> [i64; 4] {
     Rating::ALL.map(|r| schedule(prev, r, now).1)
 }
 
-/// 把旧版（SM-2）的复习进度换算成 FSRS 的 (稳定性, 难度)：
-/// 稳定性取原来的间隔；难度由 ease 线性换算，ease 2.5 ≈ 新词选"良好"时的难度。
-pub fn from_sm2(ease: f64, interval_days: i64) -> (f64, f64) {
-    let stability = (interval_days as f64).max(1.0);
-    let difficulty = clamp_d(init_difficulty(Rating::Good) + (2.5 - ease) * 4.0);
-    (stability, difficulty)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,7 +293,10 @@ mod tests {
         assert_eq!(p[3], days(interval_for(W[3])));
 
         let (s1, due) = schedule(None, Rating::Good, T0);
-        assert_eq!((s1.phase, s1.step, s1.interval_days, due), (Phase::Learning, 1, 0, 10 * MIN));
+        assert_eq!(
+            (s1.phase, s1.step, s1.interval_days, due),
+            (Phase::Learning, 1, 0, 10 * MIN)
+        );
         assert!((s1.difficulty - 5.28).abs() < 0.01, "{}", s1.difficulty);
 
         // 10 分钟后再选良好：毕业，间隔由短期公式更新后的稳定性决定
@@ -325,7 +313,10 @@ mod tests {
         let p = previews(Some(&s1), T0 + 10 * MIN);
         assert_eq!(&p[..2], &[MIN, 10 * MIN]);
         let (s2, due) = schedule(Some(&s1), Rating::Again, T0 + 10 * MIN);
-        assert_eq!((s2.phase, s2.step, due, s2.lapses), (Phase::Learning, 0, MIN, 0));
+        assert_eq!(
+            (s2.phase, s2.step, due, s2.lapses),
+            (Phase::Learning, 0, MIN, 0)
+        );
     }
 
     #[test]
@@ -333,7 +324,11 @@ mod tests {
         let s = review(3.0, 5.28);
         let (s2, due) = schedule(Some(&s), Rating::Good, T0 + days(3));
         assert_eq!(s2.phase, Phase::Review);
-        assert!(s2.stability > 8.0 && s2.stability < 14.0, "{}", s2.stability);
+        assert!(
+            s2.stability > 8.0 && s2.stability < 14.0,
+            "{}",
+            s2.stability
+        );
         assert_eq!(due, days(s2.interval_days));
         // 迟复习但答对，稳定性涨得更多
         let (late, _) = schedule(Some(&s), Rating::Good, T0 + days(9));
@@ -344,7 +339,10 @@ mod tests {
     fn review_again_relearns_then_returns() {
         let s = review(20.0, 5.0);
         let (r, due) = schedule(Some(&s), Rating::Again, T0 + days(25));
-        assert_eq!((r.phase, r.step, r.interval_days, r.lapses, due), (Phase::Relearning, 0, 0, 1, 10 * MIN));
+        assert_eq!(
+            (r.phase, r.step, r.interval_days, r.lapses, due),
+            (Phase::Relearning, 0, 0, 1, 10 * MIN)
+        );
         assert!(r.stability < s.stability && r.difficulty > s.difficulty);
         // 重学：重来 10 分钟、困难 15 分钟，良好就回到复习
         let p = previews(Some(&r), T0 + days(25) + 10 * MIN);
@@ -367,15 +365,28 @@ mod tests {
         let mut states = vec![None];
         for phase in [Phase::Learning, Phase::Review, Phase::Relearning] {
             for step in [0, 1] {
-                for (s, d) in [(0.1, 1.0), (1.0, 5.0), (3.0, 10.0), (30.0, 5.0), (300.0, 1.0)] {
-                    states.push(Some(SrsState { phase, step, ..review(s, d) }));
+                for (s, d) in [
+                    (0.1, 1.0),
+                    (1.0, 5.0),
+                    (3.0, 10.0),
+                    (30.0, 5.0),
+                    (300.0, 1.0),
+                ] {
+                    states.push(Some(SrsState {
+                        phase,
+                        step,
+                        ..review(s, d)
+                    }));
                 }
             }
         }
         for st in &states {
             for late in [0, MIN * 10, days(1), days(5), days(100)] {
                 let p = previews(st.as_ref(), T0 + late);
-                assert!(p[0] < p[1] && p[1] < p[2] && p[2] < p[3], "{p:?} {st:?} late={late}");
+                assert!(
+                    p[0] < p[1] && p[1] < p[2] && p[2] < p[3],
+                    "{p:?} {st:?} late={late}"
+                );
             }
         }
     }
@@ -388,22 +399,11 @@ mod tests {
         }
         assert!(s.difficulty <= 10.0 && s.stability > 0.0);
         let big = review(30_000.0, 1.0);
-        assert_eq!(schedule(Some(&big), Rating::Easy, T0 + days(30_000)).0.interval_days, MAX_INTERVAL_DAYS);
-    }
-
-    #[test]
-    fn infer_phase_for_old_data() {
-        assert_eq!(Phase::infer(5, 0), Phase::Review);
-        assert_eq!(Phase::infer(0, 2), Phase::Relearning);
-        assert_eq!(Phase::infer(0, 0), Phase::Learning);
-    }
-
-    #[test]
-    fn sm2_conversion() {
-        let (s, d) = from_sm2(2.5, 20);
-        assert_eq!(s, 20.0);
-        assert!((d - init_difficulty(Rating::Good)).abs() < 1e-9);
-        assert_eq!(from_sm2(1.3, 0), (1.0, 10.0));
-        assert!(from_sm2(3.0, 5).1 < d);
+        assert_eq!(
+            schedule(Some(&big), Rating::Easy, T0 + days(30_000))
+                .0
+                .interval_days,
+            MAX_INTERVAL_DAYS
+        );
     }
 }

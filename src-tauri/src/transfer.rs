@@ -5,12 +5,12 @@
 //! - 导入 CSV / TXT：有表头就按表头认列；没表头时第 1 列是单词、第 2 列是中文释义
 
 use crate::db::Word;
-use crate::srs::{self, Phase, SrsState};
+use crate::srs::{Phase, SrsState};
 use serde::{Deserialize, Serialize};
 
 pub const BACKUP_APP: &str = "flashcard";
-/// 2：复习进度改为 FSRS（stability / difficulty / lastReview / phase / step）；仍能导入 1 版（ease）的备份
-pub const BACKUP_VERSION: u32 = 2;
+/// 第一次发布前格式可以直接改，不做旧版兼容
+pub const BACKUP_VERSION: u32 = 1;
 
 /// 导入 / 导出的一条单词
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -27,45 +27,33 @@ pub struct Entry {
     pub review: Option<ReviewBackup>,
 }
 
+/// 复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase")]
 pub struct ReviewBackup {
     pub due_at: i64,
+    pub phase: i64,
+    pub step: i64,
     pub reps: i64,
     pub lapses: i64,
+    pub stability: f64,
+    pub difficulty: f64,
     pub interval_days: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stability: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub difficulty: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_review: Option<i64>,
-    /// 学习阶段 1/2/3；没有时按间隔和遗忘次数推断
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub phase: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step: Option<i64>,
-    /// 1 版备份（SM-2）才有
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ease: Option<f64>,
+    pub last_review: i64,
 }
 
 impl ReviewBackup {
-    /// 换成调度状态；缺 FSRS 字段时（旧版备份）由 ease 和间隔换算。
+    /// 换成调度状态，顺手把明显不合法的值夹到合理范围
     pub fn to_state(&self) -> SrsState {
-        let interval_days = self.interval_days.max(0);
-        let (s0, d0) = srs::from_sm2(self.ease.unwrap_or(2.5), interval_days);
         SrsState {
-            phase: self
-                .phase
-                .map_or(Phase::infer(interval_days, self.lapses), Phase::from_i64),
-            step: self.step.unwrap_or(0).max(0),
+            phase: Phase::from_i64(self.phase),
+            step: self.step.max(0),
             reps: self.reps.max(0),
             lapses: self.lapses.max(0),
-            stability: self.stability.filter(|s| *s > 0.0).unwrap_or(s0),
-            difficulty: self.difficulty.unwrap_or(d0).clamp(1.0, 10.0),
-            interval_days,
-            last_review: self.last_review.unwrap_or(self.due_at - interval_days * srs::DAY),
+            stability: self.stability.max(0.01),
+            difficulty: self.difficulty.clamp(1.0, 10.0),
+            interval_days: self.interval_days.max(0),
+            last_review: self.last_review,
         }
     }
 }
@@ -92,15 +80,14 @@ impl From<&Word> for Entry {
             review: match (w.due_at, &w.srs) {
                 (Some(due_at), Some(s)) => Some(ReviewBackup {
                     due_at,
+                    phase: s.phase as i64,
+                    step: s.step,
                     reps: s.reps,
                     lapses: s.lapses,
+                    stability: s.stability,
+                    difficulty: s.difficulty,
                     interval_days: s.interval_days,
-                    stability: Some(s.stability),
-                    difficulty: Some(s.difficulty),
-                    last_review: Some(s.last_review),
-                    phase: Some(s.phase as i64),
-                    step: Some(s.step),
-                    ease: None,
+                    last_review: s.last_review,
                 }),
                 _ => None,
             },
@@ -301,25 +288,18 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0], Entry::from(&word("apple", true)));
         let r = entries[0].review.as_ref().unwrap();
-        assert_eq!((r.due_at, r.reps, r.lapses, r.interval_days), (5000, 2, 1, 5));
+        assert_eq!(
+            (r.due_at, r.reps, r.lapses, r.interval_days),
+            (5000, 2, 1, 5)
+        );
         assert_eq!(r.to_state(), word("apple", true).srs.unwrap());
         assert_eq!(entries[1].review, None);
     }
 
     #[test]
-    fn json_v1_backup_with_ease_still_imports() {
-        let json = r#"{"app":"flashcard","version":1,"exportedAt":1,"words":[
-            {"word":"old","review":{"dueAt":3000000,"reps":2,"lapses":0,"ease":2.5,"intervalDays":10}}]}"#;
-        let st = parse_json(json).unwrap()[0].review.as_ref().unwrap().to_state();
-        assert_eq!((st.reps, st.interval_days, st.stability), (2, 10, 10.0));
-        assert_eq!(st.last_review, 3000000 - 10 * srs::DAY);
-        assert!((st.difficulty - 5.28).abs() < 0.01);
-        assert_eq!(st.phase, Phase::Review);
-    }
-
-    #[test]
     fn json_accepts_bare_array_with_missing_fields() {
-        let entries = parse_json(r#"[{"word":" run "},{"word":"jump","meaning":"跳"},{"word":""}]"#).unwrap();
+        let entries =
+            parse_json(r#"[{"word":" run "},{"word":"jump","meaning":"跳"},{"word":""}]"#).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].word, "run");
         assert_eq!(entries[1].meaning, "跳");
@@ -348,8 +328,14 @@ mod tests {
     fn csv_without_header_is_word_then_meaning() {
         let entries = parse_csv("apple,苹果\nbanana\n\n  Apple ,重复的\n").unwrap();
         assert_eq!(entries.len(), 2);
-        assert_eq!((entries[0].word.as_str(), entries[0].meaning.as_str()), ("apple", "苹果"));
-        assert_eq!((entries[1].word.as_str(), entries[1].meaning.as_str()), ("banana", ""));
+        assert_eq!(
+            (entries[0].word.as_str(), entries[0].meaning.as_str()),
+            ("apple", "苹果")
+        );
+        assert_eq!(
+            (entries[1].word.as_str(), entries[1].meaning.as_str()),
+            ("banana", "")
+        );
     }
 
     #[test]
@@ -357,7 +343,11 @@ mod tests {
         let entries = parse_csv("Note,Word,Meaning,whatever\nmy note,cat,猫,x\n").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(
-            (entries[0].word.as_str(), entries[0].meaning.as_str(), entries[0].note.as_str()),
+            (
+                entries[0].word.as_str(),
+                entries[0].meaning.as_str(),
+                entries[0].note.as_str()
+            ),
             ("cat", "猫", "my note")
         );
     }
@@ -367,6 +357,9 @@ mod tests {
         let (gbk, _, _) = encoding_rs::GBK.encode("单词\t释义\ndog\t狗\n");
         let entries = parse_csv(&decode_text(&gbk)).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!((entries[0].word.as_str(), entries[0].meaning.as_str()), ("dog", "狗"));
+        assert_eq!(
+            (entries[0].word.as_str(), entries[0].meaning.as_str()),
+            ("dog", "狗")
+        );
     }
 }
