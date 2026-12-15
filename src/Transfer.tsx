@@ -1,6 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
-import { ImportResult, exportWords, importWords } from "./api";
+import { exportWords, importWords } from "./api";
 
 type Msg = { text: string; error?: boolean };
 
@@ -15,7 +15,7 @@ export default function Transfer({
   onImported,
   onMessage,
 }: {
-  onImported: (r: ImportResult) => void;
+  onImported: () => void;
   onMessage: (m: Msg) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -30,15 +30,16 @@ export default function Transfer({
     setBusy(true);
     try {
       const r = await importWords(path);
-      if (r.added === 0) {
-        onMessage({ text: `文件里的 ${r.skipped} 个单词都已经存在，没有导入新单词` });
-      } else {
-        const parts = [`导入了 ${r.added} 个单词`];
-        if (r.withProgress) parts.push(`其中 ${r.withProgress} 个带复习进度`);
-        if (r.skipped) parts.push(`${r.skipped} 个已存在，跳过了`);
-        onMessage({ text: parts.join("，") });
+      const parts = r.added === 0 ? ["没有导入新单词"] : [`导入了 ${r.added} 个单词`];
+      if (r.withProgress) parts.push(`其中 ${r.withProgress} 个带复习进度`);
+      if (r.skipped) parts.push(`${r.skipped} 个已存在，跳过了`);
+      if (r.notFound.length) {
+        const names = r.notFound.slice(0, 5).join("、");
+        const more = r.notFound.length > 5 ? " 等" : "";
+        parts.push(`${r.notFound.length} 个词库里没有，跳过了（${names}${more}）`);
       }
-      onImported(r);
+      onMessage({ text: parts.join("，") });
+      onImported();
     } catch (e) {
       onMessage({ text: `导入失败：${e}`, error: true });
     } finally {
@@ -75,7 +76,7 @@ export default function Transfer({
           支持本软件导出的 <b>JSON 备份</b>（含复习进度），以及 <b>CSV / TXT 表格</b>：
           每行一个单词，第 2 列可以写中文释义；也可以带表头（单词、词性、中文释义、英文例句、例句翻译、备注）。
         </p>
-        <p>已有的单词会跳过。导入后会自动联网补全缺的发音、释义和例句。</p>
+        <p>已有的单词和词库里没有的单词会跳过；文件里没写释义的，用词库的释义。</p>
         <button disabled={busy} onClick={doImport}>
           选择文件导入…
         </button>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Stats, getNewLimit, reviewStats, setNewLimit } from "./api";
+import { Stats, getNewLimit, getOnlineAudio, reviewStats, setNewLimit, setOnlineAudio } from "./api";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -16,6 +16,7 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [limit, setLimit] = useState(() => String(getNewLimit()));
+  const [onlineAudio, setOnlineAudioState] = useState(getOnlineAudio);
 
   useEffect(() => {
     reviewStats().then(setStats, (e) => setError(String(e)));
@@ -140,6 +141,21 @@ export default function StatsPage({ onChanged }: { onChanged: () => void }) {
         </label>
         <p className="muted small">
           到期的旧词不受限制，总会全部出现。一次导入很多单词时，新词会按添加顺序每天放出一批。
+        </p>
+        <label className="setting">
+          <input
+            type="checkbox"
+            checked={onlineAudio}
+            onChange={(e) => {
+              setOnlineAudio(e.target.checked);
+              setOnlineAudioState(e.target.checked);
+            }}
+          />
+          使用真人发音
+        </label>
+        <p className="muted small">
+          某个词第一次播放时从有道词典的在线接口下载美音并存在本地，之后离线也能播放；没联网或没有真人发音时用系统语音。
+          关掉后不再联网下载，只播放已经下载过的，其余用系统语音。
         </p>
       </section>
     </div>

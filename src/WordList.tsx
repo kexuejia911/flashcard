@@ -1,16 +1,12 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import Transfer from "./Transfer";
 import {
-  ImportResult,
   Word,
   WordFields,
   addWord,
-  completeWord,
   deleteWord,
-  describeAuto,
   formatDue,
   isDueToday,
-  isIncomplete,
   isLeech,
   listWords,
   matchesQuery,
@@ -23,18 +19,6 @@ import {
 } from "./api";
 
 const POS_OPTIONS = ["n.", "v.", "adj.", "adv.", "prep.", "conj.", "pron.", "phr."];
-
-/** 根据拿到的自动内容生成提示，如"已添加「x」：真人发音、释义、例句已自动获取" */
-function autoMessage(prefix: string, w: Word) {
-  const { got, missing } = describeAuto(w);
-  if (missing.length === 0) return { text: `${prefix}，${got.join("、")}已自动获取` };
-  const tail = missing.includes("真人发音") ? "（读音将使用系统语音）" : "";
-  return {
-    text: got.length
-      ? `${prefix}，${got.join("、")}已获取；没取到${missing.join("、")}${tail}`
-      : `${prefix}，没取到${missing.join("、")}${tail}`,
-  };
-}
 
 type Filter = "all" | "due" | "new" | "learning" | "young" | "mastered" | "flagged" | "leech" | "suspended";
 type Sort = "added-desc" | "added-asc" | "due" | "alpha";
@@ -72,7 +56,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
-  const [completingId, setCompletingId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   // 上次选的筛选和排序（localStorage 里的值不认识就用默认）
@@ -85,8 +68,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     return s && s in SORTS ? (s as Sort) : "added-desc";
   });
   const [showTransfer, setShowTransfer] = useState(false);
-  const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
-  const batchCancel = useRef(false);
   const wordInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
@@ -103,13 +84,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // 离开页面时停止批量补全
-  useEffect(
-    () => () => {
-      batchCancel.current = true;
-    },
-    [],
-  );
 
   useEffect(() => {
     listWords()
@@ -131,7 +105,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       onChanged();
       setWord("");
       setNote("");
-      setMessage(autoMessage(`已添加「${w.word}」`, w));
+      setMessage({ text: `已添加「${w.word}」` });
       wordInput.current?.focus();
     } catch (err) {
       setMessage({ text: String(err), error: true });
@@ -176,72 +150,23 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
     }
   }
 
-  async function onComplete(w: Word) {
-    setCompletingId(w.id);
-    try {
-      const updated = await completeWord(w.id);
-      replace(updated);
-      setMessage(autoMessage(`「${w.word}」联网补全完成`, updated));
-    } catch (err) {
-      setMessage({ text: String(err), error: true });
-    } finally {
-      setCompletingId(null);
-    }
-  }
-
   async function onSave(id: number, fields: WordFields) {
-    const old = words.find((w) => w.id === id);
     const updated = await updateWord(id, fields); // 出错时抛给编辑框显示
     replace(updated);
     setEditingId(null);
-    if (old && old.word.toLowerCase() !== updated.word.toLowerCase()) {
-      setMessage(autoMessage(`已修改为「${updated.word}」`, updated));
-    } else {
-      setMessage({ text: `已保存「${updated.word}」` });
-    }
+    setMessage({ text: `已保存「${updated.word}」` });
   }
 
   async function onReset(id: number) {
     const updated = await resetWordContent(id); // 出错时抛给编辑框显示
     replace(updated);
     setEditingId(null);
-    setMessage({ text: `「${updated.word}」已恢复成词典内容` });
+    setMessage({ text: `「${updated.word}」已恢复成词库内容` });
   }
 
-  /** 逐个联网补全（导入后用）；连续失败 3 次就当作没联网，停下 */
-  async function runBatch(ids: number[]) {
-    batchCancel.current = false;
-    setBatch({ done: 0, total: ids.length });
-    let failedInRow = 0;
-    for (let i = 0; i < ids.length; i++) {
-      if (batchCancel.current) break;
-      try {
-        replace(await completeWord(ids[i]));
-        failedInRow = 0;
-      } catch {
-        failedInRow += 1;
-        if (failedInRow >= 3) {
-          setMessage({
-            text: "连续几次联网失败，已暂停补全。联网后可以在列表里点「联网补全」",
-            error: true,
-          });
-          break;
-        }
-      }
-      setBatch({ done: i + 1, total: ids.length });
-    }
-    setBatch(null);
-  }
-
-  async function onImported(r: ImportResult) {
-    const ws = await listWords();
-    setWords(ws);
+  async function onImported() {
+    setWords(await listWords());
     onChanged();
-    const todo = r.addedIds.filter((id) => {
-      const w = ws.find((x) => x.id === id);
-      return w && isIncomplete(w);
-    });
-    if (todo.length) runBatch(todo);
   }
 
   function chooseFilter(f: Filter) {
@@ -348,20 +273,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
 
       {showTransfer && <Transfer onImported={onImported} onMessage={setMessage} />}
 
-      {batch && (
-        <div className="batch">
-          <span>
-            正在联网补全导入的单词 {batch.done} / {batch.total}
-          </span>
-          <div className="progress">
-            <div style={{ width: `${(batch.done / batch.total) * 100}%` }} />
-          </div>
-          <button className="ghost" onClick={() => (batchCancel.current = true)}>
-            停止
-          </button>
-        </div>
-      )}
-
       {words.length === 0 ? (
         <p className="empty">还没有单词，在上面添加一个，或者用「导入 / 导出」批量导入。</p>
       ) : shown.length === 0 ? (
@@ -389,7 +300,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
               >
                 <button
                   className="play"
-                  title={w.audioFile ? "播放真人发音" : "系统语音朗读"}
+                  title="播放读音（R）"
                   onClick={() => playWord(w)}
                 >
                   🔊
@@ -404,12 +315,10 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     >
                       {w.flagged ? "★" : "☆"}
                     </button>
+                    {w.phonetic && <span className="phonetic">/{w.phonetic}/</span>}
                     {w.pos && <span className="pos">{w.pos}</span>}
-                    <span className={w.audioFile ? "tag real" : "tag tts"}>
-                      {w.audioFile ? "真人" : "系统语音"}
-                    </span>
                     {w.customized && (
-                      <span className="tag edited" title="释义或例句是自己改过的">
+                      <span className="tag edited" title="词性或释义是自己改过的">
                         已改
                       </span>
                     )}
@@ -436,16 +345,6 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                   {w.note && <div className="note">备注：{w.note}</div>}
                 </div>
                 <div className="actions">
-                  {isIncomplete(w) && (
-                    <button
-                      className="ghost"
-                      disabled={completingId === w.id}
-                      title={`联网获取：${describeAuto(w).missing.join("、")}`}
-                      onClick={() => onComplete(w)}
-                    >
-                      {completingId === w.id ? "补全中…" : "联网补全"}
-                    </button>
-                  )}
                   <button className="ghost" onClick={() => setEditingId(w.id)}>
                     编辑
                   </button>
@@ -558,10 +457,10 @@ function EditRow({
               type="button"
               className="ghost"
               disabled={saving}
-              title="丢掉自己改过的词性、释义、例句，换回词典里的"
+              title="丢掉自己改过的词性、释义，换回词库里的（例句和备注不动）"
               onClick={reset}
             >
-              恢复词典内容
+              恢复词库释义
             </button>
           )}
         </div>
@@ -570,7 +469,7 @@ function EditRow({
           <textarea value={f.meaning} onChange={set("meaning")} rows={2} />
         </label>
         <label>
-          英文例句
+          英文例句（自己写）
           <input value={f.example} onChange={set("example")} spellCheck={false} />
         </label>
         <label>
@@ -582,8 +481,7 @@ function EditRow({
           <input value={f.note} onChange={set("note")} />
         </label>
         <p className="edit-hint">
-          Ctrl+回车 保存 · Esc 取消 · 自己改的内容单独保存，不影响词典缓存 ·
-          改了单词拼写时，没改过的释义和例句会换成新单词的
+          Ctrl+回车 保存 · Esc 取消 · 改了单词拼写时，没改过的词性和释义会换成新单词的
         </p>
         {error && <p className="msg error">{error}</p>}
       </form>

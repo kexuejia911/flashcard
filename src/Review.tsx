@@ -263,6 +263,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
           </div>
         </div>
         <div className="card-word">{w.word}</div>
+        {w.phonetic && <div className="card-phonetic">/{w.phonetic}/</div>}
         <button className="play big-play" title="重听（R）" onClick={() => playWord(w)}>
           🔊
         </button>
@@ -294,7 +295,7 @@ export default function Review({ onChanged }: { onChanged: () => void }) {
               </div>
             )}
             {!w.meaning && !w.pos && !w.example && !w.note && (
-              <div className="card-empty">（还没有释义和例句，可以在「单词」页点「联网补全」）</div>
+              <div className="card-empty">（还没有释义，可以在「单词」页编辑时自己填）</div>
             )}
           </div>
         ) : (

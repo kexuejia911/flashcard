@@ -1,6 +1,6 @@
 mod audio;
 mod db;
-mod dict;
+mod ecdict;
 mod srs;
 mod transfer;
 
@@ -8,7 +8,7 @@ use db::Word;
 use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{Manager, State, ipc::Response};
+use tauri::{Manager, State, ipc::Response, path::BaseDirectory};
 
 struct AppState {
     db: Mutex<Connection>,
@@ -23,118 +23,80 @@ impl AppState {
     }
 }
 
-fn get(conn: &Connection, id: i64) -> Result<Word, String> {
-    db::get_word(conn, id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "单词不存在".to_string())
-}
-
-/// 联网补全单词缺的内容：真人发音、中文释义、例句。查到的存进词典缓存（只补空着的），
-/// 缓存里已经齐全就不联网。全部失败且什么都没补上时返回 Err（通常是没联网）。
-async fn complete(state: &AppState, w: &Word) -> Result<Word, String> {
-    let cache = db::cache_entry(&*state.conn()?, &w.word)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    let mut errors = Vec::new();
-
-    if cache.audio_file.is_none() {
-        match audio::download(&state.http, &w.word).await {
-            Ok(Some(bytes)) => {
-                let conn = state.conn()?;
-                let cache_id = db::ensure_cache(&conn, &w.word).map_err(|e| e.to_string())?;
-                let name = format!("{cache_id}.mp3");
-                std::fs::write(state.audio_dir.join(&name), bytes).map_err(|e| e.to_string())?;
-                db::set_audio_file(&conn, &w.word, Some(&name)).map_err(|e| e.to_string())?;
-            }
-            Ok(None) => {}
-            Err(e) => errors.push(format!("发音：{e}")),
-        }
-    }
-
-    if cache.meaning.is_empty() || cache.example.is_empty() {
-        match dict::lookup(&state.http, &w.word).await {
-            Ok(Some(info)) => {
-                db::fill_dict(&*state.conn()?, &w.word, &info).map_err(|e| e.to_string())?
-            }
-            Ok(None) => {}
-            Err(e) => errors.push(format!("释义：{e}")),
-        }
-    }
-
-    let updated = get(&*state.conn()?, w.id)?;
-    if !errors.is_empty() && updated == *w {
-        return Err(errors.join("；"));
-    }
-    Ok(updated)
-}
-
 #[tauri::command]
 fn list_words(state: State<'_, AppState>) -> Result<Vec<Word>, String> {
     db::list_words(&*state.conn()?).map_err(|e| e.to_string())
 }
 
-/// 添加单词；词典缓存里有就直接用，没有再联网补全词性、释义、例句、发音，失败不影响添加。
+/// 添加单词。词性、释义、音标来自离线词库，词库里没有的词不能加。
 #[tauri::command]
-async fn add_word(state: State<'_, AppState>, word: String, note: String) -> Result<Word, String> {
-    let w = {
-        let conn = state.conn()?;
-        db::add_word(&conn, &word, "", &note).map_err(|e| e.to_string())?
-    };
-    Ok(complete(&state, &w).await.unwrap_or(w))
+fn add_word(state: State<'_, AppState>, word: String, note: String) -> Result<Word, String> {
+    db::add_word(&*state.conn()?, &word, "", &note).map_err(|e| e.to_string())
 }
 
-/// 修改单词；复习进度保留。拼写变了（忽略大小写）时，新拼写的词典内容不在缓存里就联网补全。
+/// 修改单词；复习进度保留。
 #[tauri::command]
-async fn update_word(
+fn update_word(
     state: State<'_, AppState>,
     id: i64,
     fields: db::WordFields,
 ) -> Result<Word, String> {
-    let (before, after) = {
-        let conn = state.conn()?;
-        db::update_word(&conn, id, &fields).map_err(|e| e.to_string())?
-    };
-    if before.word.to_lowercase() == after.word.to_lowercase() {
-        return Ok(after);
-    }
-    Ok(complete(&state, &after).await.unwrap_or(after))
+    db::update_word(&*state.conn()?, id, &fields)
+        .map(|(_, after)| after)
+        .map_err(|e| e.to_string())
 }
 
-/// 丢掉用户改过的词性 / 释义 / 例句，恢复成词典内容。
+/// 丢掉用户改过的词性 / 释义，恢复成词库内容。
 #[tauri::command]
 fn reset_word_content(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
     db::reset_custom(&*state.conn()?, id).map_err(|e| e.to_string())
 }
 
-/// 手动联网补全（例如添加时没联网，或老单词还没有释义 / 例句）。
+/// 返回单词真人发音 mp3 的原始字节，前端转成 Blob 播放。
+/// 本地没有、且 `download` 为真时，第一次播放才去有道下载并缓存；没有真人发音或下载失败时返回 Err，
+/// 前端改用系统语音。查过"没有真人发音"的词会记下来，不会反复请求。
 #[tauri::command]
-async fn complete_word(state: State<'_, AppState>, id: i64) -> Result<Word, String> {
-    let w = get(&*state.conn()?, id)?;
-    complete(&state, &w)
-        .await
-        .map_err(|e| format!("联网补全失败（可能没联网）：{e}"))
+async fn get_audio(
+    state: State<'_, AppState>,
+    word: String,
+    download: bool,
+) -> Result<Response, String> {
+    let cached = db::audio_entry(&*state.conn()?, &word).map_err(|e| e.to_string())?;
+    match cached {
+        Some(Some(file)) => {
+            let bytes = std::fs::read(state.audio_dir.join(file)).map_err(|e| e.to_string())?;
+            return Ok(Response::new(bytes));
+        }
+        Some(None) => return Err("没有真人发音".into()),
+        None if !download => return Err("还没下载真人发音".into()),
+        None => {}
+    }
+    match audio::download(&state.http, &word).await? {
+        Some(bytes) => {
+            let conn = state.conn()?;
+            let id = db::audio_row(&conn, &word).map_err(|e| e.to_string())?;
+            let name = format!("{id}.mp3");
+            if let Err(e) = std::fs::write(state.audio_dir.join(&name), &bytes) {
+                let _ = db::forget_audio(&conn, &word);
+                return Err(e.to_string());
+            }
+            db::set_audio_file(&conn, &word, Some(&name)).map_err(|e| e.to_string())?;
+            Ok(Response::new(bytes))
+        }
+        None => {
+            db::audio_row(&*state.conn()?, &word).map_err(|e| e.to_string())?;
+            Err("没有真人发音".into())
+        }
+    }
 }
 
-/// 返回本地 mp3 的原始字节，前端转成 Blob 播放。
-#[tauri::command]
-fn get_audio(state: State<'_, AppState>, id: i64) -> Result<Response, String> {
-    let w = db::get_word(&*state.conn()?, id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "单词不存在".to_string())?;
-    let file = w.audio_file.ok_or_else(|| "没有真人发音".to_string())?;
-    let bytes = std::fs::read(state.audio_dir.join(file)).map_err(|e| e.to_string())?;
-    Ok(Response::new(bytes))
-}
-
-/// 删除单词和它的复习记录、用户修改。词典缓存和发音文件保留。
+/// 删除单词和它的复习记录、用户写的内容。发音缓存保留。
 #[tauri::command]
 fn delete_word(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     db::delete_word(&*state.conn()?, id).map_err(|e| e.to_string())?;
     Ok(())
 }
 
-/// 取待复习队列。`until` 由前端传入（通常是本地时间今天结束的时刻），
-/// 这样今天内到期的词今天都能复习到。
 #[tauri::command]
 fn review_queue(
     state: State<'_, AppState>,
@@ -242,6 +204,18 @@ pub fn run() {
             std::fs::create_dir_all(&audio_dir)?;
             let conn = Connection::open(data_dir.join("flashcard.db"))?;
             db::init_schema(&conn)?;
+            // 离线词库随安装包装在程序目录（开发时在 src-tauri/resources/，由 scripts/build_ecdict.py 生成）
+            let ecdict = app
+                .path()
+                .resolve("resources/ecdict.db", BaseDirectory::Resource)?;
+            if !ecdict.exists() {
+                return Err(format!(
+                    "找不到离线词库 {}，请先运行 python scripts/build_ecdict.py",
+                    ecdict.display()
+                )
+                .into());
+            }
+            db::attach_ecdict(&conn, &ecdict.to_string_lossy())?;
             app.manage(AppState {
                 db: Mutex::new(conn),
                 audio_dir,
@@ -254,7 +228,6 @@ pub fn run() {
             add_word,
             update_word,
             reset_word_content,
-            complete_word,
             get_audio,
             delete_word,
             review_queue,

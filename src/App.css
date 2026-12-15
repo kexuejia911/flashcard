@@ -892,8 +892,12 @@ textarea:focus {
   font-size: 14px;
 }
 
-.setting input {
+.setting input[type="number"] {
   width: 80px;
+}
+
+.setting + p + .setting {
+  margin-top: 14px;
 }
 
 .review-done .hint {
@@ -1142,4 +1146,17 @@ button.star.on {
 .tag.edited {
   background: #eef1fe;
   color: #4f6bed;
+}
+
+/* ---------- 音标 ---------- */
+
+.phonetic {
+  color: #9ca3af;
+  font-size: 13px;
+}
+
+.card-phonetic {
+  margin-top: 2px;
+  color: #6b7280;
+  font-size: 16px;
 }

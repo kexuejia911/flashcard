@@ -30,3 +30,6 @@ dist-ssr
 
 # pnpm 包缓存（放在项目内）
 .pnpm-store
+
+# 下载缓存（ECDICT 原始 CSV 等）
+.cache

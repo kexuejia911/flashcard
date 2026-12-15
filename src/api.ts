@@ -7,13 +7,15 @@ export interface Word {
   pos: string;
   /** 用户自己的备注 */
   note: string;
-  /** 中文释义（自动获取，可编辑），每个词性一行 */
+  /** 中文释义（来自离线词库，可编辑），每个词性一行 */
   meaning: string;
-  /** 英文例句 */
+  /** 英文例句（自己写的） */
   example: string;
-  /** 例句中文翻译 */
+  /** 例句中文翻译（自己写的） */
   exampleZh: string;
-  /** 本地真人发音文件名，没有则为 null */
+  /** 音标（来自离线词库），如 ˈæpl，可能为空 */
+  phonetic: string;
+  /** 已下载的真人发音文件名；还没下载过或没有真人发音为 null */
   audioFile: string | null;
   createdAt: number;
   /** 下次复习时间（Unix 秒），null 表示新词 */
@@ -23,7 +25,7 @@ export interface Word {
   suspended: boolean;
   /** 加了星标 */
   flagged: boolean;
-  /** 词性 / 释义 / 例句里有自己改过的（不是词典原样） */
+  /** 词性 / 释义是自己改过的（不是词库原样） */
   customized: boolean;
 }
 
@@ -161,7 +163,7 @@ export function formatDue(w: Word): string {
   return days === 1 ? "明天复习" : `${days}天后复习`;
 }
 
-/** 添加单词；词性、释义、例句、发音都由后端联网自动获取 */
+/** 添加单词；词性、释义、音标来自离线词库，词库里没有的词会报错 */
 export const addWord = (word: string, note: string) => invoke<Word>("add_word", { word, note });
 
 /** 编辑时可修改的字段 */
@@ -186,6 +188,8 @@ export interface ImportResult {
   skipped: number;
   withProgress: number;
   addedIds: number[];
+  /** 词库里没有、没导入的单词 */
+  notFound: string[];
 }
 
 /** 导出到文件：.json 完整备份，.csv 表格。返回导出的单词数 */
@@ -194,45 +198,33 @@ export const exportWords = (path: string) => invoke<number>("export_words", { pa
 /** 从 .json 备份或 .csv / .txt 表格导入；已存在的单词跳过 */
 export const importWords = (path: string) => invoke<ImportResult>("import_words", { path });
 
-/** 联网补全缺的发音 / 释义 / 例句 */
-export const completeWord = (id: number) => invoke<Word>("complete_word", { id });
-
-/** 丢掉自己改过的词性 / 释义 / 例句，恢复成词典内容 */
+/** 丢掉自己改过的词性 / 释义，恢复成词库内容 */
 export const resetWordContent = (id: number) => invoke<Word>("reset_word_content", { id });
 
-/** 是否还有可以联网补全的内容 */
-export const isIncomplete = (w: Word) => !w.audioFile || !w.meaning || !w.example;
+const ONLINE_AUDIO_KEY = "audio.online";
 
-/** 描述一个单词的自动内容拿到了哪些，如"真人发音、释义、例句" */
-export function describeAuto(w: Word): { got: string[]; missing: string[] } {
-  const items: [string, boolean][] = [
-    ["真人发音", !!w.audioFile],
-    ["释义", !!w.meaning],
-    ["例句", !!w.example],
-  ];
-  return {
-    got: items.filter(([, ok]) => ok).map(([n]) => n),
-    missing: items.filter(([, ok]) => !ok).map(([n]) => n),
-  };
-}
+/** 是否使用真人发音（第一次播放时联网下载）；关掉就只用系统语音 */
+export const getOnlineAudio = () => localStorage.getItem(ONLINE_AUDIO_KEY) !== "0";
+export const setOnlineAudio = (on: boolean) => localStorage.setItem(ONLINE_AUDIO_KEY, on ? "1" : "0");
 
 let current: HTMLAudioElement | null = null;
 
-/** 播放读音：有真人发音就播 mp3，否则用 Windows 自带英文语音朗读。 */
+/** 播放读音：有真人发音就播 mp3（本地还没有时第一次播放才下载），否则用系统英文语音朗读。 */
 export async function playWord(w: Word): Promise<void> {
   current?.pause();
   speechSynthesis.cancel();
 
-  if (w.audioFile) {
+  const online = getOnlineAudio();
+  if (online || w.audioFile) {
     try {
-      const buf = await invoke<ArrayBuffer>("get_audio", { id: w.id });
+      const buf = await invoke<ArrayBuffer>("get_audio", { word: w.word, download: online });
       const url = URL.createObjectURL(new Blob([buf], { type: "audio/mpeg" }));
       current = new Audio(url);
       current.onended = () => URL.revokeObjectURL(url);
       await current.play();
       return;
     } catch (e) {
-      console.warn("真人发音播放失败，改用系统语音", e);
+      console.info("没有真人发音，改用系统语音：", e);
     }
   }
   speak(w.word);
