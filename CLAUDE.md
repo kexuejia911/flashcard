@@ -29,7 +29,7 @@
 
 ## 技术栈
 
-- Tauri 2（Rust + WebView2）；前端 TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`；pnpm
+- Tauri 2（Rust + WebView2）；前端 TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`（颜色都用 `:root` 里的 CSS 变量，深色模式在 `@media (prefers-color-scheme: dark)` 里改变量，跟随系统；新加颜色也要用变量，评分按钮等实心色块两种模式共用）；pnpm
 - SQLite（`rusqlite` bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<发音缓存id>.mp3`
 - 离线词库 ECDICT（MIT）：`scripts/build_ecdict.py` 生成 `src-tauri/resources/ecdict.db`（约 60 MB，不进仓库；`ECDICT-LICENSE.txt` 进仓库），`bundle.resources` 装到程序目录，启动时 `resolve("resources/ecdict.db", BaseDirectory::Resource)` 找到后 `ATTACH` 成只读的 `ecdict` 库，找不到就报错。`pnpm tauri dev` 会自动复制到 `target/debug/resources/`
 - 网络：Rust 侧 `reqwest`，只用于下载发音
@@ -96,12 +96,11 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 待做（大致顺序）
 
-1. 深色模式（跟随系统）
-2. 复习提醒：有到期单词时弹系统通知，或常驻托盘
-3. 间隔随机抖动（fuzz）：避免一批导入的词总在同一天到期；用确定性的种子
-4. 用自己的复习记录优化 FSRS 参数、可调目标保持率
-5. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
-6. 图片（用户暂时不要）
+1. 复习提醒：有到期单词时弹系统通知，或常驻托盘
+2. 间隔随机抖动（fuzz）：避免一批导入的词总在同一天到期；用确定性的种子
+3. 用自己的复习记录优化 FSRS 参数、可调目标保持率
+4. 预装词书（优先级低）：用 ECDICT 的考试标签一键加词，生成脚本要保留 `tag` 列
+5. 图片（用户暂时不要）
 
 ## 常用命令
 
