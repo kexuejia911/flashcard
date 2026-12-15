@@ -43,6 +43,23 @@ const BUTTONS: { rating: Rating; label: () => string; className: string }[] = [
 /** 一步操作的记录，撤销用：评分（记下评分前的单词、评分后是否放回了本轮队尾）或暂停 */
 type Rated = { kind: "rate"; before: QueueItem; requeued: boolean } | { kind: "suspend"; before: QueueItem };
 
+const keyOf = (x: QueueItem) => `${x.word.id}:${x.card}`;
+const nowSecs = () => Math.floor(Date.now() / 1000);
+
+/** 学习 / 重学步骤里的卡（按分钟算的）要到时间才出；新卡和复习阶段的卡（按天算的）今天随时可以出 */
+function isReady(x: QueueItem, now: number): boolean {
+  const c = cardOf(x.word, x.card);
+  return !c || c.srs.phase === "review" || c.dueAt <= now;
+}
+
+/** 剩余秒数写成「3 分 05 秒」 */
+function formatWait(secs: number): string {
+  const s = Math.max(0, secs);
+  const m = Math.floor(s / 60);
+  const r = String(s % 60).padStart(2, "0");
+  return m > 0 ? t(`${m} 分 ${r} 秒`, `${m}:${r}`) : t(`${s} 秒`, `${s}s`);
+}
+
 /** 拼写卡：看中文拼写、听发音拼写 */
 const isSpelling = (k: CardKind) => k === 2 || k === 3;
 
@@ -159,8 +176,30 @@ export default function Review({
     onChanged();
   }
 
-  // 只有开始了才出卡
-  const current = started ? (queue?.[0] ?? null) : null;
+  // 当前这张卡。选定后记住它（curKey），别的卡中途到了时间也不会把它换掉；
+  // 学习 / 重学步骤里的卡没到时间不出，都没到时间就显示等待页（force 是点了「不等了」）
+  const [now, setNow] = useState(nowSecs);
+  const [curKey, setCurKey] = useState<string | null>(null);
+  const [force, setForce] = useState(false);
+  let current: QueueItem | null = null;
+  if (started && queue) {
+    current =
+      queue.find((x) => keyOf(x) === curKey) ??
+      queue.find((x) => isReady(x, now)) ??
+      (force && queue.length > 0
+        ? queue.reduce((a, b) => ((cardOf(b.word, b.card)?.dueAt ?? 0) < (cardOf(a.word, a.card)?.dueAt ?? 0) ? b : a))
+        : null);
+  }
+  const currentKey = current ? keyOf(current) : null;
+  useEffect(() => {
+    if (currentKey !== null && currentKey !== curKey) setCurKey(currentKey);
+  }, [currentKey, curKey]);
+  // 复习中每秒走一次表：等待页的倒计时，到时间的卡自动出来
+  useEffect(() => {
+    if (!started) return;
+    const id = setInterval(() => setNow(nowSecs()), 1000);
+    return () => clearInterval(id);
+  }, [started]);
 
   // 统计：开始页用来判断「开始」还是「继续」；队列空了再取一次，用来说明"新卡名额用完了"
   const [stats, setStats] = useState<Stats | null>(null);
@@ -172,6 +211,9 @@ export default function Review({
   /** 换下一张卡：清掉翻面和拼写状态 */
   const [turn, setTurn] = useState(0);
   const nextTurn = () => {
+    setCurKey(null);
+    setForce(false);
+    setNow(nowSecs());
     setRevealed(false);
     setSpell(null);
     setTyped("");
@@ -214,7 +256,10 @@ export default function Review({
         const again = due !== undefined && due <= endOfToday();
         const item = { word: updated, card: current.card };
         setQueue((q) => {
-          const rest = (q ?? []).slice(1).map((x) => (x.word.id === updated.id ? { ...x, word: updated } : x));
+          const done = keyOf(current);
+          const rest = (q ?? [])
+            .filter((x) => keyOf(x) !== done)
+            .map((x) => (x.word.id === updated.id ? { ...x, word: updated } : x));
           return again ? [...rest, item] : rest;
         });
         if (!again) setDoneCount((n) => n + 1);
@@ -255,6 +300,8 @@ export default function Review({
       });
       if (last.kind === "rate" && !last.requeued) setDoneCount((n) => n - 1);
       nextTurn();
+      // 撤回来的卡直接出，哪怕它当时是没到时间提前复习的
+      setCurKey(keyOf({ word: restored, card }));
       onChanged();
     } catch (e) {
       setError(trError(e));
@@ -366,6 +413,39 @@ export default function Review({
         <button className="start-btn" onClick={start} autoFocus>
           {continuing ? t("继续复习", "Continue") : t("开始复习", "Start")} <kbd>{t("空格", "Space")}</kbd>
         </button>
+      </div>
+    );
+  }
+
+  // 复习中，剩下的卡都在学习步骤里、还没到时间：等一会儿
+  if (started && !current && queue.length > 0) {
+    const nextDue = Math.min(...queue.map((x) => cardOf(x.word, x.card)?.dueAt ?? now));
+    return (
+      <div className="review-done">
+        <div className="big">⏳</div>
+        <p>
+          {t(
+            `还有 ${queue.length} 张卡在学习步骤里，${formatWait(nextDue - now)}后出下一张。`,
+            `${plural(queue.length, "card")} still in learning steps; the next one is due in ${formatWait(nextDue - now)}.`,
+          )}
+        </p>
+        <p className="hint">
+          {t(
+            "刚学的词要隔一会儿再考一次才记得牢，到时间会自动出来。",
+            "New words stick better when tested again after a short break. The card will show up automatically.",
+          )}
+        </p>
+        <div className="done-actions">
+          <button onClick={() => setForce(true)}>{t("不等了，现在复习", "Review now")}</button>
+          <button className="ghost" onClick={end}>
+            {t("结束", "End")}
+          </button>
+          {history.length > 0 && (
+            <button className="ghost" disabled={busy} onClick={undo}>
+              {t("撤销上一步", "Undo")} <kbd>Ctrl+Z</kbd>
+            </button>
+          )}
+        </div>
       </div>
     );
   }
