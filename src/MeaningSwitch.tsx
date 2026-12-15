@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import { MeaningLang, getMeaningLang, setMeaningLang } from "./api";
 import { t } from "./i18n";
 
@@ -22,7 +22,7 @@ export function Segmented<T extends string>({
   title,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: ReactNode }[];
   onChange: (v: T) => void;
   title?: string;
 }) {

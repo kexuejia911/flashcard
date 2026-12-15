@@ -1,5 +1,6 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
+import { FileDown, FileUp } from "lucide-react";
 import { BOOK_MAX_CHARS, exportWords, importWords } from "./api";
 import { getLang, plural, t, trError } from "./i18n";
 
@@ -91,8 +92,11 @@ export default function Transfer({
 
   return (
     <div className="transfer-panel">
-      <section>
-        <h3>{t("导入", "Import")}</h3>
+      <section className="panel">
+        <h3>
+          <FileUp size={18} />
+          {t("从文件导入", "Import from a file")}
+        </h3>
         {getLang() === "zh" ? (
           <p>
             支持本软件导出的 <b>JSON 备份</b>（含复习进度），以及 <b>CSV / TXT 表格</b>：
@@ -126,12 +130,16 @@ export default function Transfer({
             )}
           />
           <button disabled={busy} onClick={doImport}>
+            <FileUp size={16} />
             {t("选择文件导入…", "Choose a file to import…")}
           </button>
         </div>
       </section>
-      <section>
-        <h3>{t("导出", "Export")}</h3>
+      <section className="panel">
+        <h3>
+          <FileDown size={18} />
+          {t("导出", "Export")}
+        </h3>
         <p>
           <b>{t("JSON 备份", "JSON backup")}</b>
           {t(
@@ -148,6 +156,7 @@ export default function Transfer({
         </p>
         <div className="transfer-buttons">
           <button disabled={busy} onClick={() => doExport("json")}>
+            <FileDown size={16} />
             {t("导出 JSON 备份…", "Export JSON backup…")}
           </button>
           <button className="ghost" disabled={busy} onClick={() => doExport("csv")}>

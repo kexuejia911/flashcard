@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { CalendarCheck, Flame, LucideIcon, Repeat, Sparkles, Target } from "lucide-react";
 import { Stats, getNewLimit, reviewStats } from "./api";
-import { t, trError } from "./i18n";
+import { plural, t, trError } from "./i18n";
 
 const weekday = (d: Date) =>
   t("周日 周一 周二 周三 周四 周五 周六", "Sun Mon Tue Wed Thu Fri Sat").split(" ")[d.getDay()];
@@ -22,7 +23,6 @@ export default function StatsPage() {
     reviewStats().then(setStats, (e) => setError(trError(e)));
   }, []);
 
-
   if (!stats) return <p className="empty">{error ?? t("加载中…", "Loading…")}</p>;
 
   const s = stats;
@@ -30,56 +30,63 @@ export default function StatsPage() {
   const histMax = Math.max(1, ...s.history);
   const foreMax = Math.max(1, ...s.forecast);
   const pct = (n: number) => (s.total ? `${(n / s.total) * 100}%` : "0");
+  // 进度条从「已掌握」到「没学过」由深到浅，最后是已暂停（斜纹）
+  const parts = [
+    { key: "mastered", label: t("已掌握", "Mastered"), n: s.mastered },
+    { key: "young", label: t("巩固中", "Young"), n: s.young },
+    { key: "learning", label: t("学习中", "Learning"), n: s.learning },
+    { key: "fresh", label: t("没学过", "New"), n: s.newWords },
+    { key: "suspended", label: t("已暂停", "Suspended"), n: s.suspended },
+  ].filter((x) => x.key !== "suspended" || x.n > 0);
 
   return (
     <div className="stats">
       <section className="stat-tiles">
-        <Tile label={t("今天复习", "Reviews today")} value={s.todayReviews} unit={t("次", "")} />
-        <Tile label={t("今天新学", "New today")} value={s.todayNew} unit={t(`/ ${getNewLimit()} 张`, `/ ${getNewLimit()}`)} />
+        <Tile icon={Repeat} label={t("今天复习", "Reviews today")} value={s.todayReviews} unit={t("次", "")} />
         <Tile
+          icon={Sparkles}
+          label={t("今天新学", "New today")}
+          value={s.todayNew}
+          unit={t(`/ ${getNewLimit()} 张`, `/ ${getNewLimit()}`)}
+        />
+        <Tile
+          icon={Target}
           label={t("今天记住率", "Recall today")}
           value={accuracy === null ? "—" : accuracy}
           unit={accuracy === null ? "" : "%"}
         />
-        <Tile label={t("连续复习", "Streak")} value={s.streak} unit={t("天", s.streak === 1 ? "day" : "days")} />
+        <Tile
+          icon={Flame}
+          label={t("连续复习", "Streak")}
+          value={s.streak}
+          unit={t("天", s.streak === 1 ? "day" : "days")}
+        />
       </section>
 
       <section className="stat-box progress-box">
-        <h3>{t("单词进度", "Progress")}</h3>
-        <div className="stack">
-          <div className="seg mastered" style={{ width: pct(s.mastered) }} />
-          <div className="seg young" style={{ width: pct(s.young) }} />
-          <div className="seg learning" style={{ width: pct(s.learning) }} />
-          <div className="seg fresh" style={{ width: pct(s.newWords) }} />
-          <div className="seg suspended" style={{ width: pct(s.suspended) }} />
-        </div>
-        <div className="legend">
-          <span>
-            <i className="mastered" />
-            {t("已掌握", "Mastered")} {s.mastered}
-          </span>
-          <span>
-            <i className="young" />
-            {t("巩固中", "Young")} {s.young}
-          </span>
-          <span>
-            <i className="learning" />
-            {t("学习中", "Learning")} {s.learning}
-          </span>
-          <span>
-            <i className="fresh" />
-            {t("没学过", "New")} {s.newWords}
-          </span>
-          {s.suspended > 0 && (
-            <span>
-              <i className="suspended" />
-              {t("已暂停", "Suspended")} {s.suspended}
-            </span>
-          )}
+        <div className="box-head">
+          <h3>{t("单词进度", "Progress")}</h3>
           <span className="muted">
             {t(`共 ${s.total} 个 · 累计复习 ${s.totalReviews} 次`, `${s.total} words · ${s.totalReviews} reviews in total`)}
           </span>
         </div>
+        <div className="stack">
+          {parts.map(
+            (x) =>
+              x.n > 0 && (
+                <div key={x.key} className={`seg ${x.key}`} style={{ width: pct(x.n) }} title={`${x.label} ${x.n}`} />
+              ),
+          )}
+        </div>
+        <ul className="legend">
+          {parts.map((x) => (
+            <li key={x.key}>
+              <i className={x.key} />
+              <span>{x.label}</span>
+              <b>{x.n}</b>
+            </li>
+          ))}
+        </ul>
         <p className="muted small">
           {t(
             "只看设置里选了的复习方式。学习中：有卡刚学或刚忘，当天还要再练几遍；巩固中：已按天安排复习；已掌握：每种方式都学过，复习间隔都达到 21 天。",
@@ -89,16 +96,25 @@ export default function StatsPage() {
       </section>
 
       <section className="stat-box history-box">
-        <h3>{t("最近 30 天复习次数", "Reviews in the last 30 days")}</h3>
-        <div className="bars">
-          {s.history.map((n, i) => {
-            const d = dayFromToday(i - 29);
-            return (
-              <div key={i} className="bar-col" title={t(`${md(d)}：${n} 次`, `${md(d)}: ${n}`)}>
-                <div className="bar" style={{ height: `${(n / histMax) * 100}%` }} />
-              </div>
-            );
-          })}
+        <div className="box-head">
+          <h3>{t("最近 30 天复习次数", "Reviews in the last 30 days")}</h3>
+        </div>
+        <div className="chart">
+          <span className="chart-max">{histMax}</span>
+          <div className="bars">
+            {s.history.map((n, i) => {
+              const d = dayFromToday(i - 29);
+              return (
+                <div
+                  key={i}
+                  className={i === 29 ? "bar-col today" : "bar-col"}
+                  data-tip={t(`${md(d)}：${n} 次`, `${md(d)}: ${n}`)}
+                >
+                  <div className="bar" style={{ height: `${(n / histMax) * 100}%` }} />
+                </div>
+              );
+            })}
+          </div>
         </div>
         <div className="bar-axis">
           <span>{md(dayFromToday(-29))}</span>
@@ -108,10 +124,12 @@ export default function StatsPage() {
       </section>
 
       <section className="stat-box forecast-box">
-        <h3>{t("未来 7 天要复习的卡片", "Cards due in the next 7 days")}</h3>
+        <div className="box-head">
+          <h3>{t("未来 7 天要复习的卡片", "Cards due in the next 7 days")}</h3>
+        </div>
         <div className="bars short">
           {s.forecast.map((n, i) => (
-            <div key={i} className="bar-col">
+            <div key={i} className="bar-col" data-tip={t(`${n} 张`, plural(n, "card"))}>
               <span className="bar-num">{n || ""}</span>
               <div className="bar future" style={{ height: `${(n / foreMax) * 100}%` }} />
             </div>
@@ -125,18 +143,21 @@ export default function StatsPage() {
           ))}
         </div>
         <p className="muted small">
+          <CalendarCheck size={13} />
           {t("不含新词。今天的数字包括之前没复习完的。", "New words not included. Today includes overdue words.")}
         </p>
       </section>
-
     </div>
   );
 }
 
-function Tile({ label, value, unit }: { label: string; value: number | string; unit: string }) {
+function Tile({ icon: Icon, label, value, unit }: { icon: LucideIcon; label: string; value: number | string; unit: string }) {
   return (
     <div className="tile">
-      <div className="tile-label">{label}</div>
+      <div className="tile-label">
+        <Icon size={15} />
+        {label}
+      </div>
       <div className="tile-value">
         {value}
         <span className="tile-unit">{unit}</span>

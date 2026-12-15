@@ -449,10 +449,27 @@ const MEANING_LANG_KEY = "meaning.lang";
 export const getMeaningLang = (): MeaningLang => (localStorage.getItem(MEANING_LANG_KEY) === "en" ? "en" : "zh");
 export const setMeaningLang = (l: MeaningLang) => localStorage.setItem(MEANING_LANG_KEY, l);
 
+export type EnFont = "literata" | "andika";
+
+const EN_FONT_KEY = "ui.enFont";
+
+/** 英文（单词、例句、英文释义）用的字体：Literata 是词典式印刷体（默认），Andika 是给初学读写的人设计的 */
+export const getEnFont = (): EnFont => (localStorage.getItem(EN_FONT_KEY) === "andika" ? "andika" : "literata");
+
+/** 把选的英文字体挂到 <html data-en-font>，CSS 按它换 --font-en */
+export const applyEnFont = () => {
+  document.documentElement.dataset.enFont = getEnFont();
+};
+
+export function setEnFont(f: EnFont) {
+  localStorage.setItem(EN_FONT_KEY, f);
+  applyEnFont();
+}
+
 /** 按选择显示的释义：选了英文但词库里没有英文释义时，退回中文 */
-export function shownMeaning(w: Word, lang: MeaningLang): { text: string; fallback: boolean } {
-  if (lang === "en" && w.meaningEn) return { text: w.meaningEn, fallback: false };
-  return { text: w.meaning, fallback: lang === "en" };
+export function shownMeaning(w: Word, lang: MeaningLang): { text: string; fallback: boolean; lang: MeaningLang } {
+  if (lang === "en" && w.meaningEn) return { text: w.meaningEn, fallback: false, lang: "en" };
+  return { text: w.meaning, fallback: lang === "en", lang: "zh" };
 }
 
 const AUTO_PLAY_KEY = "review.autoPlay";

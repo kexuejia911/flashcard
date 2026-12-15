@@ -1,4 +1,6 @@
-import { FormEvent, useEffect, useState } from "react";
+import { CSSProperties, FormEvent, useEffect, useState } from "react";
+import { Download, GalleryVerticalEnd, Pencil, Plus, Trash2 } from "lucide-react";
+import { EmptyArt, bookColor } from "./Art";
 import {
   BOOK_MAX_CHARS,
   Book,
@@ -110,18 +112,22 @@ export default function BooksPage({
           placeholder={t("新单词本的名字，比如「四级」「第三课」", 'New word list, e.g. "CET-4" or "Lesson 3"')}
         />
         <button type="submit" disabled={!name.trim() || busy}>
+          <Plus size={17} />
           {t("新建单词本", "New word list")}
         </button>
       </form>
       {msg && msg.book === null && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}
 
       {books.length === 0 ? (
-        <p className="empty">
-          {t(
-            "还没有单词本。新建一个，再往里面加词，就可以只复习这一组单词。",
-            "No word lists yet. Create one and add words to it, then you can review just that group.",
-          )}
-        </p>
+        <div className="empty-state compact">
+          <EmptyArt />
+          <p>
+            {t(
+              "还没有单词本。新建一个，再往里面加词，就可以只复习这一组单词；也可以直接导入下面的考试词汇。",
+              "No word lists yet. Create one and add words to it, then you can review just that group. Or import an exam list below.",
+            )}
+          </p>
+        </div>
       ) : (
         <ul className="book-list">
           {books.map((b) => (
@@ -160,14 +166,14 @@ export default function BooksPage({
         </ul>
       )}
 
-      <h3 className="preset-title">{t("预设单词本", "Preset word lists")}</h3>
-      <p className="muted small">
+      <h2 className="section-title">{t("考试词汇", "Exam word lists")}</h2>
+      <p className="section-desc">
         {t(
           "一键导入考试词汇：建一个同名的单词本，还没有的词按常用程度从高到低依次加入（新卡每天按上限放出，常用词先学），已有的词只加进单词本。",
           "Import exam vocabulary in one click: a word list with the same name is created; words you don't have yet are added from most to least common (new cards are released daily up to your limit, so common words come first), and words you already have are just added to the list.",
         )}
       </p>
-      <ul className="book-list">
+      <ul className="preset-list">
         {presetInfo().map((info) => {
           const p = presets.find((x) => x.preset === info.id);
           if (!p) return null;
@@ -214,30 +220,39 @@ function PresetCard({
   // 导入要点两次（第一次显示要加多少个词）
   const [confirm, setConfirm] = useState(false);
   const fresh = p.total - p.owned;
+  const owned = p.total ? (p.owned / p.total) * 100 : 0;
   return (
-    <li className="book-card">
-      <div className="book-head">
+    <li className="preset-card">
+      <div className="preset-head">
         <span className="preset-name">{name}</span>
-        <span className="book-meta">
-          {t(`${p.total} 个词`, plural(p.total, "word"))}
-          {p.owned > 0 && t(` · 已有 ${p.owned} 个`, ` · ${p.owned} already added`)}
-        </span>
-        <div className="actions">
-          <button
-            className={confirm ? undefined : "ghost"}
-            disabled={busy}
-            onClick={() => {
-              if (!confirm) return setConfirm(true);
-              setConfirm(false);
-              void onImport();
-            }}
-            onMouseLeave={() => setConfirm(false)}
-          >
-            {confirm ? t(`确认加入 ${fresh} 个新词`, `Add ${plural(fresh, "new word")}`) : t("导入", "Import")}
-          </button>
-        </div>
+        <span className="preset-total">{t(`${p.total} 词`, plural(p.total, "word"))}</span>
       </div>
-      {desc && <p className="muted small preset-desc">{desc}</p>}
+      {desc && <p className="preset-desc">{desc}</p>}
+      <div className="preset-progress" title={t(`已有 ${p.owned} 个`, `${p.owned} already added`)}>
+        <div style={{ width: `${owned}%` }} />
+      </div>
+      <div className="preset-foot">
+        <span className="muted">
+          {p.owned > 0 ? t(`已有 ${p.owned} 个`, `${p.owned} added`) : t("还没有导入", "Not imported")}
+        </span>
+        <button
+          className={confirm ? "small" : "ghost small"}
+          disabled={busy || fresh === 0}
+          onClick={() => {
+            if (!confirm) return setConfirm(true);
+            setConfirm(false);
+            void onImport();
+          }}
+          onMouseLeave={() => setConfirm(false)}
+        >
+          {!confirm && <Download size={15} />}
+          {fresh === 0
+            ? t("全部已有", "All added")
+            : confirm
+              ? t(`确认加入 ${fresh} 个新词`, `Add ${plural(fresh, "new word")}`)
+              : t("导入", "Import")}
+        </button>
+      </div>
       {msg && msg.text && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}
     </li>
   );
@@ -280,7 +295,7 @@ function BookCard({
   }
 
   return (
-    <li className="book-card">
+    <li className="book-card" style={{ "--book": bookColor(b.id) } as CSSProperties}>
       <div className="book-head">
         {renaming === null ? (
           <>
@@ -291,10 +306,30 @@ function BookCard({
             >
               {b.name}
             </button>
-            <span className="book-meta">
-              {t(`${b.words} 个单词`, plural(b.words, "word"))}
-              {b.due > 0 && t(` · 今天要复习 ${b.due} 张`, ` · ${plural(b.due, "card")} due today`)}
-            </span>
+            <div className="actions">
+              <button className="icon-btn" title={t("改名", "Rename")} onClick={() => setRenaming(b.name)}>
+                <Pencil size={15} />
+              </button>
+              {confirm ? (
+                <button
+                  className="danger confirm small"
+                  disabled={busy}
+                  onClick={onDelete}
+                  onMouseLeave={() => setConfirm(false)}
+                >
+                  {t("确认删除", "Delete")}
+                </button>
+              ) : (
+                <button
+                  className="icon-btn danger-icon"
+                  disabled={busy}
+                  title={t("删除单词本（里面的单词和复习进度都留着）", "Delete the list (its words and progress are kept)")}
+                  onClick={() => setConfirm(true)}
+                >
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
           </>
         ) : (
           <form className="book-rename" onSubmit={rename}>
@@ -305,37 +340,28 @@ function BookCard({
               onChange={(e) => setRenaming(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setRenaming(null)}
             />
-            <button type="submit" disabled={busy || !renaming.trim()}>
+            <button type="submit" className="small" disabled={busy || !renaming.trim()}>
               {t("保存", "Save")}
             </button>
-            <button type="button" className="ghost" onClick={() => setRenaming(null)}>
+            <button type="button" className="ghost small" onClick={() => setRenaming(null)}>
               {t("取消", "Cancel")}
             </button>
           </form>
         )}
-        {renaming === null && (
-          <div className="actions">
-            <button
-              disabled={b.due === 0}
-              title={b.due === 0 ? t("今天没有要复习的", "Nothing due today") : undefined}
-              onClick={onReview}
-            >
-              {t("复习", "Review")}
-            </button>
-            <button className="ghost" onClick={() => setRenaming(b.name)}>
-              {t("改名", "Rename")}
-            </button>
-            <button
-              className={confirm ? "danger confirm" : "danger"}
-              disabled={busy}
-              title={t("只删单词本，里面的单词和复习进度都留着", "Deletes only the list; its words and progress are kept")}
-              onClick={() => (confirm ? onDelete() : setConfirm(true))}
-              onMouseLeave={() => setConfirm(false)}
-            >
-              {confirm ? t("确认删除", "Confirm") : t("删除", "Delete")}
-            </button>
-          </div>
-        )}
+      </div>
+      <div className="book-stats">
+        <span>
+          <b>{b.words}</b> {t("个单词", b.words === 1 ? "word" : "words")}
+        </span>
+        <span className={b.due > 0 ? "book-due" : undefined}>
+          {b.due > 0 ? (
+            <>
+              {t("今天要复习", "Due today")} <b>{b.due}</b>
+            </>
+          ) : (
+            t("今天没有要复习的", "Nothing due today")
+          )}
+        </span>
       </div>
       <form className="book-add" onSubmit={add}>
         <input
@@ -344,8 +370,19 @@ function BookCard({
           placeholder={t("往这个单词本里加词", "Add a word to this list")}
           spellCheck={false}
         />
-        <button type="submit" className="ghost" disabled={busy || !word.trim()}>
+        <button type="submit" className="ghost small" disabled={busy || !word.trim()}>
+          <Plus size={15} />
           {t("加入", "Add")}
+        </button>
+        <button
+          type="button"
+          className="small"
+          disabled={b.due === 0}
+          title={b.due === 0 ? t("今天没有要复习的", "Nothing due today") : t("只复习这个单词本", "Review just this list")}
+          onClick={onReview}
+        >
+          <GalleryVerticalEnd size={15} />
+          {t("复习", "Review")}
         </button>
       </form>
       {msg && msg.text && <p className={msg.error ? "msg error" : "msg"}>{msg.text}</p>}

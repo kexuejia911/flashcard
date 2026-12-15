@@ -29,7 +29,10 @@
 
 ## 技术栈
 
-- Tauri 2（Rust + WebView2）；前端 TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`（颜色都用 `:root` 里的 CSS 变量，深色模式在 `@media (prefers-color-scheme: dark)` 里改变量，跟随系统；新加颜色也要用变量，评分按钮等实心色块两种模式共用）；pnpm
+- Tauri 2（Rust + WebView2）；前端 TypeScript + React + Vite，没有 UI 库，样式全在 `src/App.css`（颜色都用 `:root` 里的 CSS 变量，深色模式在 `@media (prefers-color-scheme: dark)` 里改变量，跟随系统；新加颜色也要用变量）；pnpm
+- 视觉母题是索引卡（白卡纸、红色标题线 `--rule-red`、蓝色横线 `--rule-blue`、圆珠笔蓝 `--accent`、荧光笔 `--highlight`、蓝黑墨水色文字）。图标用 `lucide-react`（ISC），英文（单词、例句、显示英文时的释义 `.en`）用 `--font-en`，设置里选 Literata（`@fontsource-variable/literata`，默认，`main.tsx` 只引入正体 opsz 轴的 css）或 Andika（`@fontsource/andika`，只有 400 / 700，SIL 给初学读写的人设计的）：都是 OFL，`main.tsx` 启动时 `applyEnFont()` 把选择挂到 `<html data-en-font>`，CSS 用 `:root[data-en-font="andika"]` 换变量。大数字（牌堆、倒计时、统计）固定用 Literata（`--font-display`），不跟设置走。**英文不用斜体**（用户反馈斜体不适合学英文的人：斜体的 a e f k v w z 和课本印刷体不一样），也不用 Segoe UI 显示英文正文（I 和 l 几乎一样），音标用 Segoe UI（`--font-ipa`：Literata、fontsource 的 Charis SIL 都缺 ˈ θ ː ε 等音标字符，ECDICT 的音标里还有西里尔字母 ә є）
+- 按颜色区分的东西用一个 CSS 变量传颜色、样式里 `color-mix` 出深浅：评分按钮 `--c`（`--rate-*`，平时是淡色块，悬停变实心）、单词本 `--book`（`bookColor(id)` 按 id 轮流用 `--book-1..6`）。单词状态 `--st-new / learning / young / mastered` 是一个色相由浅到深的色阶（统计页进度条、图例、单词页状态点共用），浅色和深色各自用 dataviz 的校验脚本验过，改了要重验
+- 程序图标的源文件是 `src-tauri/icons/icon.svg`（和 `Art.tsx` 的 `Logo` 同一个图形），改了运行 `pnpm tauri icon src-tauri/icons/icon.svg` 重新生成，生成的 `android/`、`ios/`、`64x64.png` 删掉不要
 - SQLite（`rusqlite` bundled）。数据目录 `%APPDATA%\com.kexuejia.flashcard\`：`flashcard.db` + `audio\<发音缓存id>.mp3`
 - 离线词库 ECDICT（MIT）：`scripts/build_ecdict.py` 生成 `src-tauri/resources/ecdict.db`（约 60 MB，不进仓库；`ECDICT-LICENSE.txt` 进仓库），`bundle.resources` 装到程序目录，启动时 `resolve("resources/ecdict.db", BaseDirectory::Resource)` 找到后 `ATTACH` 成只读的 `ecdict` 库，找不到就报错。`pnpm tauri dev` 会自动复制到 `target/debug/resources/`。词库里另有 `preset_word(preset, word)` 表给预设单词本用：ECDICT 的考试标签（zk gk cet4 cet6 ky ielts toefl gre）加上 `scripts/presets/<预设名>.txt` 的词表（`uscis.txt`：USCIS 入籍考试阅读 + 书写词汇，来源和整理规则写在文件头；词库里没有的词生成时报出来、不加）。启动时查不到这张表就报「词库是旧版本」
 - 网络：Rust 侧 `reqwest`，只用于下载发音
@@ -46,13 +49,14 @@
 - `src/tray.ts`：托盘（菜单「打开 / 退出」，退出用 `destroy()` 绕过关窗口拦截；页面刷新后菜单回调失效，所以每次都删了重建，排队做）、关窗口时缩到托盘（`onCloseRequested`）、开机自启动、复习提醒 `onDueCount`。App 每分钟和每次换页重算今天要复习的卡数，交给 `onDueCount`：更新托盘提示；窗口在前台（可见、没最小化、有焦点）记为今天已看到；否则开了提醒、今天还没提醒过（或者卡数从 0 变成大于 0）就发通知
 - `src/i18n.ts`：文案直接写 `t("中文", "English")`；模块顶层的标签写成函数在渲染时取；换语言时 App 给 `<main>` 换 `key` 整页重建。Rust 错误是中文，英文界面用 `trError` 按固定文案 / 前缀翻译（改 Rust 错误文案要同步）
 - `src/MeaningSwitch.tsx`：分段按钮 `Segmented`、复习页的「中 / EN」切换、`useMeaningLang`
-- `src/App.tsx`：顶栏和五个标签页；`reviewing`（复习开没开始，只在内存）；`useAutoZoom` 窗口大于 1100×820 时用 `setZoom` 放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）
-- `src/Review.tsx`：复习页，见下面「复习页」
-- `src/WordList.tsx`：单词列表、增删、行内编辑 `EditRow`（恢复词库释义、重置进度；词性 `PosPicker` 点选，存空格分隔的字符串；单词本 `BookPicker` 搜索已有的加入，下拉最多 8 个，回车只选单词本不提交、Ctrl+回车保存；有变化才另调 `set_word_books`）、搜索、筛选、排序。导出 `showBookInWordList` 给单词本页跳过来用
+- `src/Art.tsx`：标志 `Logo`、插画 `DoneArt`（复习完）/ `EmptyArt`（空状态）都是内联 SVG（颜色用 `.art-*` 类跟着变量走）；`bookColor`；`KIND_ICONS` 四种卡片类型的图标
+- `src/App.tsx`：左侧导航栏（`NAV` + 最下面的设置；「复习」上的徽标是今天要复习的卡数，>99 显示 99+；导航按钮 `onMouseDown` 阻止抢焦点，免得复习页快捷键失灵）和五个标签页；`reviewing`（复习开没开始，只在内存）；`useAutoZoom` 窗口大于 1100×820 时用 `setZoom` 放大（最多 1.6 倍，需要 `core:webview:allow-set-webview-zoom` 权限）
+- `src/Review.tsx`：复习页，见下面「复习页」；`onGoWords` 给没有单词时的「去添加单词」用
+- `src/WordList.tsx`：单词列表（宽窗口两栏，单数个时 `.odd` 补一个空格子；操作按钮悬停才显示）、增删（词库没有时 `parseSuggest` 从错误文案里拆出候选词做成按钮，改 Rust 那句错误文案要同步）、行内编辑 `EditRow`（恢复词库释义、重置进度；词性 `PosPicker` 点选，存空格分隔的字符串；单词本 `BookPicker` 搜索已有的加入，下拉最多 8 个，回车只选单词本不提交、Ctrl+回车保存；有变化才另调 `set_word_books`）、搜索、筛选、排序。导出 `showBookInWordList` 给单词本页跳过来用
 - `src/Books.tsx`：单词本页（新建、改名、删除、加词、点名字跳单词页、点「复习」设好范围直接开始），下面是预设单词本（`presetInfo` 定顺序、名字、说明；导入点两次）。删掉的正好是复习范围时退回全部
-- `src/Settings.tsx`（设置页，下面嵌 `Transfer.tsx` 导入导出面板，用 `@tauri-apps/plugin-dialog` 选文件）、`src/Stats.tsx`（统计页，CSS 柱状图，没用图表库）
+- `src/Settings.tsx`（设置页，每组是一个 `Panel`，英文字体选项下面一行用当前字体预览，开关是 `input.switch` 放在整行的 `label.row` 里，复习方式是 `.kind-tile` 卡片，目标记住率是滑块；下面嵌 `Transfer.tsx` 导入导出面板，用 `@tauri-apps/plugin-dialog` 选文件）、`src/Stats.tsx`（统计页，CSS 柱状图，没用图表库）
 
-localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`review.retention`（目标记住率 0.7–0.97，默认 0.9）、`fsrs.params`（自动优化的结果 JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`，没有就用默认参数）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
+localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`review.cards`（选的卡片类型，逗号分隔，默认 `0`）、`review.shuffle`（默认开）、`review.autoPlay`、`audio.online`、`review.scope` / `words.book`（JSON：null 全部 / 0 不在任何单词本里 / 单词本 id；单词本删了退回全部，`validScope`）、`words.filter`、`words.sort`、`ui.lang`、`meaning.lang`（都是 zh / en，默认 zh）、`ui.enFont`（英文字体 literata / andika，默认 literata）、`remind.enabled`（默认开）、`tray.enabled`（默认关）、`review.retention`（目标记住率 0.7–0.97，默认 0.9）、`fsrs.params`（自动优化的结果 JSON：`{ weights, reviews, lossBefore, lossAfter, improved, at }`，没有就用默认参数）。开机自启动不存 localStorage，以系统里的为准（`isEnabled()`）。
 
 ## 数据模型
 
@@ -95,9 +99,10 @@ localStorage 键（没有设置表）：`review.newLimit`（默认 20）、`revi
 
 ## 复习页（`src/Review.tsx`）
 
-- 没开始时是开始页：选范围（下拉框里带每个单词本今天的卡数，来自 `list_books`）、今天要复习几张（新卡 / 复习各几张）、「开始 / 继续复习」（今天有复习记录叫继续），空格 / 回车开始。开始后不显示下拉框，右上角「结束」回开始页，做完了显示「返回」
+- 没开始时是开始页：选范围（下拉框里带每个单词本今天的卡数，来自 `list_books`）、今天要复习几张（画成一摞卡 `.deck`，最多叠三张；下面新卡 / 复习各几张）、「开始 / 继续复习」（今天有复习记录叫继续），空格 / 回车开始。开始后不显示下拉框，右上角「结束」回开始页，做完了显示「返回」
 - 队列项 `{ word, card }`，四种正面。拼写卡比对忽略大小写、首尾空格，弯引号当直引号；拼错只能选重来，拼对不能选重来。看中文的两种翻面前不自动发音、R 不响。在输入框里打字不触发快捷键
 - 评分后新到期时间还在今天的卡放回队尾。学习 / 重学阶段没到 `dueAt` 的不出（`isReady`，新卡和复习阶段今天随时可出）；当前卡记在 `curKey`，别的卡中途到时间也不换；都没到时间显示等待页（每秒走表，到点自动出，「不等了」取最早的一张）
+- 卡片顶部位置固定（不上下居中），翻面时答案在下面展开（`reveal` 动画），题目不跳；换卡用 `key={turn}` 重新挂载播 `deal` 动画；`prefers-reduced-motion` 时不播。例句里的词用 `<mark>` 荧光笔标出
 - 撤销记在前端（不跨会话）：评分用 `db::undo_review` 恢复那张卡并删它最后一条日志，暂停就取消暂停；撤回来的卡直接选中
 
 ## 待做（大致顺序）
@@ -124,6 +129,7 @@ cargo test --manifest-path src-tauri/Cargo.toml   # Rust 单测
 - computer-use 实测：`request_access` 传 exe 完整路径（开发版 `E:\flashcard\src-tauri\target\debug\flashcard.exe`，打包版在 `target\release\`）。窗口默认 960×760 居中。关开发版要点窗口的 ×，直接杀进程 localStorage 可能来不及写盘
 - 开发版的系统通知显示成「Windows PowerShell」发的（通知插件只给安装版设 AppUserModelID）。这台电脑的 Windows 通知总开关是关的（`HKCU\...\PushNotifications\ToastEnabled = 0`），通知测不到。测开机自启动：结束开发版，`pnpm dev` 单独起 vite，再带 `--autostart` 运行 exe；测完取消勾选或删掉 `Run` 里的 `Flashcard`（不然注册的是开发版路径）。`open_application` 会直接再起一个 exe，有单实例后只会叫出已有窗口
 - 测自动优化：真实库的复习记录不够，测试库（快照后）里临时插一批模拟的 `review_log`（用不存在的 word_id 就行），测完除了恢复库，还要在 DevTools 的「应用程序 → 本地存储」里删掉 `fsrs.params`（控制台不让粘贴，`type` 会走剪贴板被拦）。设置页「提醒」那几行整行都是 label，点空白处会勾上开机自启动
+- 看浅色模式：这台电脑是深色模式，临时把 `App.css` 里的 `prefers-color-scheme: dark` 改成 `light`（热更新就生效），看完改回
 - 开发版里 Ctrl+Shift+I 开 DevTools（要另外 `request_access` 授权 `msedgewebview2.exe`）；控制台默认禁止粘贴，查数据就临时加 `console.log` 看。热更新可能留下旧状态，看着不对先整页刷新（在 DevTools 里按 F5）
 
 ## 开发约定

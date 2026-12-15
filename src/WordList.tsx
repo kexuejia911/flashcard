@@ -1,5 +1,20 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
+  Check,
+  CirclePause,
+  CirclePlay,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Star,
+  StickyNote,
+  Trash2,
+  Volume2,
+  X,
+} from "lucide-react";
+import { EmptyArt, bookColor } from "./Art";
+import {
   Book,
   BookScope,
   NO_BOOK,
@@ -120,6 +135,8 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
   const [message, setMessage] = useState<{
     text: string;
     error?: boolean;
+    /** 词库里没有这个词时，拼写相近的候选（点一下填进输入框） */
+    suggest?: { word: string; options: string[] };
   } | null>(null);
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -175,7 +192,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       setMessage({ text: t(`已添加「${w.word}」`, `Added "${w.word}"`) });
       wordInput.current?.focus();
     } catch (err) {
-      setMessage({ text: trError(err), error: true });
+      setMessage({ text: trError(err), error: true, suggest: parseSuggest(err) });
     } finally {
       setAdding(false);
     }
@@ -297,11 +314,38 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
           placeholder={t("备注（可选）", "Note (optional)")}
         />
         <button type="submit" disabled={!word.trim() || adding}>
+          <Plus size={17} />
           {adding ? t("添加中…", "Adding…") : t("添加", "Add")}
         </button>
       </form>
 
-      {message && <p className={message.error ? "msg error" : "msg"}>{message.text}</p>}
+      {message?.suggest ? (
+        <p className="msg error">
+          {t(`词库里没有「${message.suggest.word}」`, `"${message.suggest.word}" is not in the dictionary`)}
+          {message.suggest.options.length > 0 && (
+            <>
+              {t("，你是不是想找：", ". Did you mean: ")}
+              {message.suggest.options.map((o) => (
+                <button
+                  key={o}
+                  type="button"
+                  className="suggest"
+                  title={t("填进输入框", "Put it in the box")}
+                  onClick={() => {
+                    setWord(o);
+                    setMessage(null);
+                    wordInput.current?.focus();
+                  }}
+                >
+                  {o}
+                </button>
+              ))}
+            </>
+          )}
+        </p>
+      ) : (
+        message && <p className={message.error ? "msg error" : "msg"}>{message.text}</p>
+      )}
 
       <div className="list-bar">
         <span className="count">
@@ -311,6 +355,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
         </span>
         <span className="spacer" />
         <div className="search">
+          <Search size={16} className="search-icon" aria-hidden="true" />
           <input
             ref={searchInput}
             value={query}
@@ -321,7 +366,7 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
           />
           {query && (
             <button className="clear" title={t("清空", "Clear")} onClick={() => setQuery("")}>
-              ×
+              <X size={15} />
             </button>
           )}
         </div>
@@ -368,18 +413,21 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
       )}
 
       {words.length === 0 ? (
-        <p className="empty">
-          {t(
-            "还没有单词，在上面添加一个，或者在「设置」页批量导入。",
-            "No words yet. Add one above, or bulk-import on the Settings page.",
-          )}
-        </p>
+        <div className="empty-state">
+          <EmptyArt />
+          <p>
+            {t(
+              "还没有单词。在上面输入一个英文单词，回车就加好了；也可以到「单词本」页一键导入考试词汇，或者在「设置」页从文件导入。",
+              "No words yet. Type an English word above and press Enter. You can also import an exam word list on the Lists page, or a file on the Settings page.",
+            )}
+          </p>
+        </div>
       ) : shown.length === 0 ? (
         <p className="empty">
           {emptyText}
         </p>
       ) : (
-        <ul className="word-list">
+        <ul className={shown.length % 2 === 1 ? "word-list odd" : "word-list"}>
           {shown.map((w) =>
             editingId === w.id ? (
               <EditRow
@@ -394,24 +442,50 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
             ) : (
               <li
                 key={w.id}
-                className={w.suspended ? "suspended" : undefined}
+                className={`entry${w.suspended ? " suspended" : ""}${confirmId === w.id ? " confirming" : ""}`}
                 onMouseLeave={() => confirmId === w.id && setConfirmId(null)}
               >
-                <button className="play" title={t("播放读音", "Play pronunciation")} onClick={() => playWord(w)}>
-                  🔊
+                <button className="play-btn" title={t("播放读音", "Play pronunciation")} onClick={() => playWord(w)}>
+                  <Volume2 size={17} />
                 </button>
                 <div className="info">
                   <div className="line">
                     <span className="word">{w.word}</span>
+                    {w.phonetic && <span className="phonetic">/{w.phonetic}/</span>}
+                    {w.pos && <span className="pos">{w.pos}</span>}
                     <button
-                      className={w.flagged ? "star on" : "star"}
+                      className={w.flagged ? "icon-btn star on" : "icon-btn star"}
                       title={w.flagged ? t("取消星标", "Unstar") : t("加星标", "Star")}
                       onClick={() => toggleFlag(w)}
                     >
-                      {w.flagged ? "★" : "☆"}
+                      <Star size={15} fill={w.flagged ? "currentColor" : "none"} />
                     </button>
-                    {w.phonetic && <span className="phonetic">/{w.phonetic}/</span>}
-                    {w.pos && <span className="pos">{w.pos}</span>}
+                  </div>
+                  <Meaning w={w} lang={meaningLang} />
+                  {w.example && (
+                    <div className="example">
+                      <span
+                        className="example-en"
+                        lang="en"
+                        title={t("点击朗读例句", "Click to read aloud")}
+                        onClick={() => speak(w.example)}
+                      >
+                        {w.example}
+                      </span>
+                      {w.exampleZh && meaningLang === "zh" && <span className="example-zh">{w.exampleZh}</span>}
+                    </div>
+                  )}
+                  {w.note && (
+                    <div className="note" title={t("备注", "Note")}>
+                      <StickyNote size={13} />
+                      <span>{w.note}</span>
+                    </div>
+                  )}
+                  <div className="entry-foot">
+                    <span className={`status ${statusOf(w)}`}>
+                      <i />
+                      {w.suspended ? t("已暂停", "Suspended") : formatDue(w)}
+                    </span>
                     {w.customized && (
                       <span
                         className="tag edited"
@@ -431,48 +505,25 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                         {t("顽固词", "Leech")}
                       </span>
                     )}
-                    <span className="due">{w.suspended ? t("已暂停", "Suspended") : formatDue(w)}</span>
-                  </div>
-                  <Meaning w={w} lang={meaningLang} />
-                  {w.example && (
-                    <div className="example">
-                      <span
-                        className="example-en"
-                        title={t("点击朗读例句", "Click to read aloud")}
-                        onClick={() => speak(w.example)}
+                    {w.books.map((x) => (
+                      <button
+                        key={x.id}
+                        className="book-chip"
+                        style={{ "--book": bookColor(x.id) } as React.CSSProperties}
+                        title={t(`只看「${x.name}」`, `Show only "${x.name}"`)}
+                        onClick={() => chooseBook(x.id)}
                       >
-                        {w.example}
-                      </span>
-                      {w.exampleZh && meaningLang === "zh" && <span className="example-zh">{w.exampleZh}</span>}
-                    </div>
-                  )}
-                  {w.note && (
-                    <div className="note">
-                      {t("备注：", "Note: ")}
-                      {w.note}
-                    </div>
-                  )}
-                  {w.books.length > 0 && (
-                    <div className="word-books">
-                      {w.books.map((x) => (
-                        <button
-                          key={x.id}
-                          className="book-chip"
-                          title={t(`只看「${x.name}」`, `Show only "${x.name}"`)}
-                          onClick={() => chooseBook(x.id)}
-                        >
-                          {x.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                        {x.name}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <div className="actions">
-                  <button className="ghost" onClick={() => setEditingId(w.id)}>
-                    {t("编辑", "Edit")}
+                  <button className="icon-btn" title={t("编辑", "Edit")} onClick={() => setEditingId(w.id)}>
+                    <Pencil size={16} />
                   </button>
                   <button
-                    className="ghost"
+                    className="icon-btn"
                     title={
                       w.suspended
                         ? t("恢复复习", "Resume reviewing")
@@ -480,11 +531,17 @@ export default function WordList({ onChanged }: { onChanged: () => void }) {
                     }
                     onClick={() => toggleSuspend(w)}
                   >
-                    {w.suspended ? t("恢复", "Resume") : t("暂停", "Suspend")}
+                    {w.suspended ? <CirclePlay size={16} /> : <CirclePause size={16} />}
                   </button>
-                  <button className={confirmId === w.id ? "danger confirm" : "danger"} onClick={() => onDelete(w.id)}>
-                    {confirmId === w.id ? t("确认删除", "Confirm") : t("删除", "Delete")}
-                  </button>
+                  {confirmId === w.id ? (
+                    <button className="danger confirm small" onClick={() => onDelete(w.id)}>
+                      {t("确认删除", "Delete")}
+                    </button>
+                  ) : (
+                    <button className="icon-btn danger-icon" title={t("删除", "Delete")} onClick={() => onDelete(w.id)}>
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </div>
               </li>
             ),
@@ -594,6 +651,7 @@ function EditRow({
             spellCheck={false}
           />
           <button type="submit" disabled={!f.word.trim() || saving}>
+            <Check size={16} />
             {saving ? t("保存中…", "Saving…") : t("保存", "Save")}
           </button>
           <button type="button" className="ghost" onClick={onCancel}>
@@ -610,6 +668,7 @@ function EditRow({
               )}
               onClick={() => run(onReset)}
             >
+              <RotateCcw size={15} />
               {t("恢复词库释义", "Restore dictionary entry")}
             </button>
           )}
@@ -679,7 +738,7 @@ function Meaning({ w, lang }: { w: Word; lang: "zh" | "en" }) {
   const m = shownMeaning(w, lang);
   if (!m.text) return null;
   return (
-    <div className="meaning">
+    <div className={`meaning ${m.lang}`} lang={m.lang === "en" ? "en" : undefined}>
       {m.text}
       {m.fallback && <span className="meaning-fallback"> {t("（没有英文释义）", "(no English definition)")}</span>}
     </div>
@@ -731,10 +790,10 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
   return (
     <div className="book-picker">
       {chosen.map((b) => (
-        <span key={b.id} className="book-chip">
+        <span key={b.id} className="book-chip" style={{ "--book": bookColor(b.id) } as React.CSSProperties}>
           {b.name}
           <button type="button" title={t("移出这个单词本", "Remove from this list")} onClick={() => onChange(value.filter((x) => x !== b.id))}>
-            ×
+            <X size={13} />
           </button>
         </span>
       ))}
@@ -798,6 +857,19 @@ function BookPicker({ value, books, onChange }: { value: number[]; books: Book[]
       )}
     </div>
   );
+}
+
+/** 加词报「词库里没有」时，从错误里取出单词和拼写相近的候选（错误文案见 Rust 的 WordError::NotInDict） */
+function parseSuggest(err: unknown): { word: string; options: string[] } | undefined {
+  const m = String(err).match(/^词库里没有「(.+?)」(?:，你是不是想找：(.+))?$/);
+  return m ? { word: m[1], options: m[2] ? m[2].split("、") : [] } : undefined;
+}
+
+/** 列表里状态小圆点的颜色：已暂停 / 今天要复习 / 没学过 / 学习中 / 巩固中 / 已掌握 */
+function statusOf(w: Word): string {
+  if (w.suspended) return "suspended";
+  if (isDueToday(w)) return "due";
+  return wordStatus(w);
 }
 
 /** 筛选后没有单词时的提示，例如「「水果」里没有「已掌握」的单词。」 */

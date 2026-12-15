@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { BookA, ChartColumn, GalleryVerticalEnd, LibraryBig, LucideIcon, Settings } from "lucide-react";
 import { maybeOptimize, reviewQueue, setReviewScope } from "./api";
+import { Logo } from "./Art";
 import BooksPage from "./Books";
 import { Lang, getLang, setLang, t } from "./i18n";
 import Review from "./Review";
@@ -11,6 +13,17 @@ import WordList, { showBookInWordList } from "./WordList";
 import "./App.css";
 
 type Tab = "words" | "books" | "review" | "stats" | "settings";
+
+type NavItem = { tab: Tab; icon: LucideIcon; label: () => string };
+
+/** 左侧导航：四个页面在上，设置单独放在最下面 */
+const NAV: NavItem[] = [
+  { tab: "review", icon: GalleryVerticalEnd, label: () => t("复习", "Review") },
+  { tab: "words", icon: BookA, label: () => t("单词", "Words") },
+  { tab: "books", icon: LibraryBig, label: () => t("单词本", "Lists") },
+  { tab: "stats", icon: ChartColumn, label: () => t("统计", "Stats") },
+];
+const SETTINGS_NAV: NavItem = { tab: "settings", icon: Settings, label: () => t("设置", "Settings") };
 
 /** 界面按 1100×820 设计；窗口更大（比如最大化）时整体等比放大，最多 1.6 倍 */
 function useAutoZoom() {
@@ -73,61 +86,71 @@ function App() {
     return () => clearInterval(timer);
   }, []);
 
+  const navButton = (item: NavItem) => {
+    const Icon = item.icon;
+    const count = item.tab === "review" ? (dueCount ?? 0) : 0;
+    return (
+      <button
+        key={item.tab}
+        className={tab === item.tab ? "nav active" : "nav"}
+        aria-current={tab === item.tab ? "page" : undefined}
+        // 点导航不抢焦点，复习页的快捷键（空格等）照常用
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => setTab(item.tab)}
+      >
+        <span className="nav-icon">
+          <Icon size={21} strokeWidth={1.8} />
+          {count > 0 && <span className="badge">{count > 99 ? "99+" : count}</span>}
+        </span>
+        <span className="nav-label">{item.label()}</span>
+      </button>
+    );
+  };
+
   return (
     <div className="shell">
-      <header className="topbar">
-        <div className="topbar-inner">
-          <span className="brand">Flashcard</span>
-          <nav className="tabs">
-            <button className={tab === "review" ? "tab active" : "tab"} onClick={() => setTab("review")}>
-              {t("复习", "Review")}
-              {dueCount !== null && dueCount > 0 && <span className="badge">{dueCount}</span>}
-            </button>
-            <button className={tab === "words" ? "tab active" : "tab"} onClick={() => setTab("words")}>
-              {t("单词", "Words")}
-            </button>
-            <button className={tab === "books" ? "tab active" : "tab"} onClick={() => setTab("books")}>
-              {t("单词本", "Lists")}
-            </button>
-            <button className={tab === "stats" ? "tab active" : "tab"} onClick={() => setTab("stats")}>
-              {t("统计", "Stats")}
-            </button>
-            <button className={tab === "settings" ? "tab active" : "tab"} onClick={() => setTab("settings")}>
-              {t("设置", "Settings")}
-            </button>
-          </nav>
+      <nav className="rail">
+        <div className="brand" title="Flashcard">
+          <Logo size={34} />
         </div>
-      </header>
+        {NAV.map(navButton)}
+        <span className="rail-spacer" />
+        {navButton(SETTINGS_NAV)}
+      </nav>
 
-      {/* 换语言时用 key 让页面整个重建，模块里按语言算好的文案也跟着变 */}
-      <main key={lang} className={`page page-${tab}`}>
-        {tab === "words" && <WordList onChanged={refreshCount} />}
-        {tab === "review" && (
-          <Review
-            onChanged={refreshCount}
-            started={reviewing}
-            onStart={() => setReviewing(true)}
-            onEnd={() => setReviewing(false)}
-          />
-        )}
-        {tab === "books" && (
-          <BooksPage
-            onChanged={refreshCount}
-            onOpen={(book) => {
-              showBookInWordList(book);
-              setTab("words");
-            }}
-            onReview={(book) => {
-              // 从单词本开始复习：把复习范围设成这个单词本，直接开始
-              setReviewScope(book);
-              setReviewing(true);
-              setTab("review");
-            }}
-          />
-        )}
-        {tab === "stats" && <StatsPage />}
-        {tab === "settings" && <SettingsPage onChanged={refreshCount} onLangChange={changeLang} />}
-      </main>
+      {/* 页面在这一层里滚动，左侧导航不动 */}
+      <div className="content">
+        {/* 换语言时用 key 让页面整个重建，模块里按语言算好的文案也跟着变 */}
+        <main key={lang} className={`page page-${tab}`}>
+          {tab === "words" && <WordList onChanged={refreshCount} />}
+          {tab === "review" && (
+            <Review
+              onChanged={refreshCount}
+              started={reviewing}
+              onStart={() => setReviewing(true)}
+              onEnd={() => setReviewing(false)}
+              onGoWords={() => setTab("words")}
+            />
+          )}
+          {tab === "books" && (
+            <BooksPage
+              onChanged={refreshCount}
+              onOpen={(book) => {
+                showBookInWordList(book);
+                setTab("words");
+              }}
+              onReview={(book) => {
+                // 从单词本开始复习：把复习范围设成这个单词本，直接开始
+                setReviewScope(book);
+                setReviewing(true);
+                setTab("review");
+              }}
+            />
+          )}
+          {tab === "stats" && <StatsPage />}
+          {tab === "settings" && <SettingsPage onChanged={refreshCount} onLangChange={changeLang} />}
+        </main>
+      </div>
     </div>
   );
 }
