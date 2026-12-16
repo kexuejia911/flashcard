@@ -1,6 +1,6 @@
 [package]
 name = "flashcard"
-version = "0.1.0"
+version = "0.1.1"
 description = "本地 flashcard 记忆卡片"
 authors = ["kexuejia911"]
 license = "MIT"
