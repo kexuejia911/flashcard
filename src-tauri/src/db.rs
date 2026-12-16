@@ -99,17 +99,32 @@ pub struct QueueItem {
     pub card: u8,
 }
 
-/// 表结构版本。第一次发布前不写迁移：表结构有变化就直接改下面的建表语句
-/// （本地旧库先导出 JSON 备份，删掉 flashcard.db，再导入）。
-pub const SCHEMA_VERSION: i64 = 1;
+/// 表结构版本。v0.1.0 已发布（版本 1），之后改表结构要加一步迁移：
+/// 建表语句改成最新结构，`MIGRATIONS` 里补上从上一版升级的 SQL，并把版本号加一。
+pub const SCHEMA_VERSION: i64 = 2;
 
-/// 打开数据库后调用：新库建表。
+/// 从旧版本升级的 SQL：第 i 项把版本 i+1 升到 i+2
+const MIGRATIONS: &[&str] = &[
+    // 2（v0.1.1）：记录第一次掌握的时间
+    "ALTER TABLE words ADD COLUMN mastered_at INTEGER;",
+];
+
+/// 打开数据库后调用：新库建表，旧库逐版迁移。
 pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version >= SCHEMA_VERSION {
         return Ok(());
     }
-    conn.execute_batch(
+    if version > 0 {
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize - 1) {
+            conn.execute_batch(&format!(
+                "BEGIN; {sql} PRAGMA user_version = {}; COMMIT;",
+                i + 2
+            ))?;
+        }
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
         "BEGIN;
         CREATE TABLE audio_cache (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,9 +184,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (word_id, book_id)
         );
         CREATE INDEX idx_word_books_book ON word_books(book_id);
-        PRAGMA user_version = 1;
-        COMMIT;",
-    )
+        PRAGMA user_version = {SCHEMA_VERSION};
+        COMMIT;"
+    ))
 }
 
 pub fn now_secs() -> i64 {
@@ -1566,6 +1581,27 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
+        assert_eq!(
+            MIGRATIONS.len() as i64,
+            SCHEMA_VERSION - 1,
+            "每升一版都要有迁移"
+        );
+    }
+
+    #[test]
+    fn upgrades_v1_database_from_v0_1_0() {
+        // 模拟 v0.1.0 的库：没有 mastered_at，版本号 1
+        let c = mem();
+        let w = add_word(&c, "apple", "", "").unwrap();
+        c.execute_batch("ALTER TABLE words DROP COLUMN mastered_at; PRAGMA user_version = 1;")
+            .unwrap();
+        init_schema(&c).unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let w = get_word(&c, w.id).unwrap().unwrap();
+        assert_eq!((w.word.as_str(), w.mastered_at), ("apple", None));
     }
 
     #[test]

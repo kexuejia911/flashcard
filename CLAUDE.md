@@ -16,7 +16,7 @@
 - **复习入口**：启动默认进复习开始页；开始复习后不可切换单词本
 - **成就**：单词首次达到「已掌握」时记 `words.mastered_at` 并进掌握墙，之后遗忘也保留（撤销那次评分或重置进度才清除）；年度总结与徽章都由 `review_log` 现算，不另存表；挑战类徽章读前端 `challenge.best`
 - **挑战**：生存模式（3 条命、四选一，看词选义 / 看义选词 / 听音选词），只用学过的词出题，不写复习记录、不影响 FSRS
-- **正式发布前不做兼容**：表结构变更直接改 `db::init_schema`（`SCHEMA_VERSION` 保持 1）；备份格式、CSV 表头、localStorage 键、Tauri 命令名改名即彻底同步，不兼容旧格式，本地库用一次性脚本转换
+- **表结构迁移**（v0.1.0 已发布，`user_version` 1）：改表结构时建表语句写最新结构，并在 `db::MIGRATIONS` 末尾追加升级 SQL、`SCHEMA_VERSION` 加一（v0.1.1 为 2：加 `words.mastered_at`），老用户启动时逐版迁移；备份 JSON 新增字段须可缺省（`Option`）以读入旧备份
 - **暂不做图片功能**
 
 ## 工作方式与开发约定
@@ -26,7 +26,7 @@
 - **仅在用户明确说「提交并推送」时** commit / push；commit message 末尾加 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`；git 身份仅在本仓库配置（`kexuejia911` + GitHub noreply 邮箱）
 - 用户可见变更同步更新 `README.md`（中英文两节）；实现细节与约定更新本文件
 - 不提交构建产物（`dist/`、`src-tauri/target/`）、`ecdict.db`、本地数据库、`.cache/`、`.pnpm-store/`
-- **实测与本地库**：新功能需在开发版窗口实测；测试前用 SQLite backup 拍快照（`flashcard.db.before-test`），测完关窗口、删 `-wal`/`-shm` 后恢复。改表结构前先停开发版并备份 `%APPDATA%\com.kexuejia.flashcard\flashcard.db`，用一次性 Python 脚本转换并核对词数/复习记录数，用户确认后再删备份。「打包试试」仅本地跑 `pnpm tauri build`（不打 tag、不建 Release、不运行安装程序）
+- **实测与本地库**：新功能需在开发版窗口实测；测试前用 SQLite backup 拍快照（`flashcard.db.before-test`），测完关窗口、删 `-wal`/`-shm` 后恢复。改表结构前先停开发版并备份 `%APPDATA%\com.kexuejia.flashcard\flashcard.db`，由开发版启动时自动迁移后核对词数/复习记录数，用户确认后再删备份；含新列但版本号未升的快照不能直接恢复（迁移会报重复列）。发版前须确认上一版的库能升级（单测 `upgrades_v1_database_from_v0_1_0` 一类）。「打包试试」仅本地跑 `pnpm tauri build`（不打 tag、不建 Release、不运行安装程序）
 - **发布与签名**：推送 `v*` 标签触发 `.github/workflows/release.yml`（GitHub 托管 Windows 机器生成词库、跑测试、打包，产出 Release 草稿，标签须与 `tauri.conf.json` 版本一致）；设置仓库变量 `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` 与密钥 `SIGNPATH_API_TOKEN` 后自动提交 SignPath Foundation 签名并等待人工批准，产物配置副本在 `.github/signpath/`。SignPath 要求 README 保留「代码签名政策」与「隐私政策」两节，并在安装时展示隐私说明：安装程序许可页 `src-tauri/installer/license.rtf`（`bundle.licenseFile`，NSIS 与 MSI 共用）由 `scripts/build_installer_license.py` 生成（RTF 用 `\uN?` 转义中文，纯文本会在 MSI 中乱码），新增联网行为须同步 README 隐私政策与该脚本后重新生成
 
 ## 技术栈与样式
