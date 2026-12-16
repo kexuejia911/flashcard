@@ -31,6 +31,8 @@ export interface Word {
   customized: boolean;
   /** 单词本（按新建顺序） */
   books: BookRef[];
+  /** 第一次掌握的时间（Unix 秒），还没掌握过为 null；之后忘了也保留 */
+  masteredAt: number | null;
 }
 
 /** 卡片类型（复习方式）：0 看英文想中文 / 1 看中文想英文 / 2 看中文拼写 / 3 听发音拼写 */
@@ -171,8 +173,10 @@ export interface Stats {
   forecast: number[];
 }
 
-export const reviewStats = () =>
-  invoke<Stats>("review_stats", { utcOffset: -new Date().getTimezoneOffset() * 60, cards: getCardKinds() });
+/** 本地时区相对 UTC 的秒数（东八区为 28800），给 Rust 按本地日期分天 */
+export const utcOffset = () => -new Date().getTimezoneOffset() * 60;
+
+export const reviewStats = () => invoke<Stats>("review_stats", { utcOffset: utcOffset(), cards: getCardKinds() });
 
 export const reviewWord = (id: number, card: CardKind, rating: 1 | 2 | 3 | 4) =>
   invoke<Word>("review_word", {
@@ -181,7 +185,56 @@ export const reviewWord = (id: number, card: CardKind, rating: 1 | 2 | 3 | 4) =>
     rating,
     weights: getFsrsParams()?.weights ?? null,
     retention: getRetention(),
+    // 评完分按选了的复习方式判断是不是刚掌握
+    cards: getCardKinds(),
   });
+
+/** 掌握墙上的一个词（Rust 的 achieve::Mastery） */
+export interface Mastery {
+  wordId: number;
+  masteredAt: number;
+  /** 第一次复习时间；从备份导入、没有复习记录的为 null */
+  firstReview: number | null;
+  /** 掌握前一共复习几次、其中「重来」几次 */
+  reviews: number;
+  again: number;
+}
+
+/** 掌握过的词，最近掌握的在前 */
+export const masteryList = () => invoke<Mastery[]>("mastery_list");
+
+/** 一年的复习总结（Rust 的 achieve::YearSummary） */
+export interface YearSummary {
+  year: number;
+  reviews: number;
+  again: number;
+  days: number;
+  longestStreak: number;
+  newWords: number;
+  mastered: number;
+  monthlyReviews: number[];
+  monthlyMastered: number[];
+  bestDay: { dayStart: number; count: number } | null;
+  /** 本地 0–23 点各自的复习次数 */
+  hours: number[];
+  hardest: { wordId: number; count: number }[];
+  firstReview: number | null;
+}
+
+/** 有记录的年份，新的在前 */
+export const summaryYears = () => invoke<number[]>("summary_years", { utcOffset: utcOffset() });
+export const yearSummary = (year: number) => invoke<YearSummary>("year_summary", { year, utcOffset: utcOffset() });
+
+/** 一枚成就徽章：id 是系列，target 是这一档的目标 */
+export interface Achievement {
+  id: string;
+  target: number;
+  progress: number;
+  /** 解锁时间（Unix 秒）；没解锁或不知道时间（挑战类）为 null */
+  unlockedAt: number | null;
+}
+
+export const achievements = () => invoke<Achievement[]>("achievements", { utcOffset: utcOffset() });
 
 const RETENTION_KEY = "review.retention";
 export const DEFAULT_RETENTION = 0.9;

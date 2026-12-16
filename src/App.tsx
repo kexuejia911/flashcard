@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { BookA, ChartColumn, GalleryVerticalEnd, LibraryBig, LucideIcon, Settings, Swords } from "lucide-react";
+import { Award, BookA, ChartColumn, GalleryVerticalEnd, LibraryBig, LucideIcon, Settings, Swords } from "lucide-react";
+import AchievementsPage from "./Achievements";
 import { maybeOptimize, reviewQueue, setReviewScope } from "./api";
 import { Logo } from "./Art";
 import BooksPage from "./Books";
@@ -13,17 +14,18 @@ import { initWindow, onDueCount } from "./tray";
 import WordList, { showBookInWordList } from "./WordList";
 import "./App.css";
 
-type Tab = "words" | "books" | "review" | "challenge" | "stats" | "settings";
+type Tab = "words" | "books" | "review" | "challenge" | "stats" | "achieve" | "settings";
 
 type NavItem = { tab: Tab; icon: LucideIcon; label: () => string };
 
-/** 左侧导航：五个页面在上，设置单独放在最下面 */
+/** 左侧导航：六个页面在上，设置单独放在最下面 */
 const NAV: NavItem[] = [
   { tab: "review", icon: GalleryVerticalEnd, label: () => t("复习", "Review") },
   { tab: "challenge", icon: Swords, label: () => t("挑战", "Challenge") },
   { tab: "words", icon: BookA, label: () => t("单词", "Words") },
   { tab: "books", icon: LibraryBig, label: () => t("单词本", "Lists") },
   { tab: "stats", icon: ChartColumn, label: () => t("统计", "Stats") },
+  { tab: "achieve", icon: Award, label: () => t("成就", "Awards") },
 ];
 const SETTINGS_NAV: NavItem = { tab: "settings", icon: Settings, label: () => t("设置", "Settings") };
 
@@ -151,6 +153,7 @@ function App() {
           )}
           {tab === "challenge" && <Challenge onGoReview={() => setTab("review")} />}
           {tab === "stats" && <StatsPage />}
+          {tab === "achieve" && <AchievementsPage />}
           {tab === "settings" && <SettingsPage onChanged={refreshCount} onLangChange={changeLang} />}
         </main>
       </div>

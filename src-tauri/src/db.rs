@@ -47,6 +47,9 @@ pub struct Word {
     pub flagged: bool,
     /// 所在的单词本（按新建顺序）
     pub books: Vec<BookRef>,
+    /// 第一次达到「已掌握」的时间（Unix 秒），还没掌握过为 None。之后忘了也保留（成就不收回），
+    /// 撤销那次评分或重置进度时清掉
+    pub mastered_at: Option<i64>,
 }
 
 /// 单词所在的一个单词本
@@ -127,7 +130,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             example_zh  TEXT    NOT NULL DEFAULT '',
             created_at  INTEGER NOT NULL,
             suspended   INTEGER NOT NULL DEFAULT 0,
-            flagged     INTEGER NOT NULL DEFAULT 0
+            flagged     INTEGER NOT NULL DEFAULT 0,
+            -- 第一次达到「已掌握」的时间，NULL 表示还没掌握过
+            mastered_at INTEGER
         );
         CREATE TABLE review_state (
             word_id        INTEGER NOT NULL REFERENCES words(id),
@@ -255,7 +260,7 @@ pub fn import_preset(
 
 const SELECT_WORD: &str = "SELECT w.id, w.word, w.pos, w.note, a.audio_file, w.created_at,
         w.meaning, w.example, w.example_zh, w.suspended, w.flagged,
-        e.translation, e.phonetic, e.definition, w.meaning_en
+        e.translation, e.phonetic, e.definition, w.meaning_en, w.mastered_at
     FROM words w
     LEFT JOIN ecdict.ecdict e ON e.word = w.word
     LEFT JOIN audio_cache a ON a.word = w.word";
@@ -285,6 +290,7 @@ fn row_to_word(r: &rusqlite::Row) -> rusqlite::Result<Word> {
         suspended: r.get(9)?,
         flagged: r.get(10)?,
         books: Vec::new(),
+        mastered_at: r.get(15)?,
     })
 }
 
@@ -550,9 +556,11 @@ pub fn set_flags(
 
 /// 重置复习进度：删掉所有卡片的复习状态，变回新词（按添加顺序重新排进新词里）。
 /// 复习记录 `review_log` 保留，统计里的历史次数不变；暂停、星标和用户写的内容都不动。
+/// 掌握时间清掉（重新学，重新掌握）。
 pub fn reset_progress(conn: &Connection, id: i64) -> Result<Word, WordError> {
     get_word(conn, id)?.ok_or(WordError::NotFound)?;
     conn.execute("DELETE FROM review_state WHERE word_id = ?1", [id])?;
+    conn.execute("UPDATE words SET mastered_at = NULL WHERE id = ?1", [id])?;
     get_word(conn, id)?.ok_or(WordError::NotFound)
 }
 
@@ -1022,6 +1030,22 @@ pub struct Stats {
 }
 
 pub const MASTERED_DAYS: i64 = 21;
+
+/// 评分后调用：这个词现在是「已掌握」（按 `kinds` 判断）且以前没掌握过，就记下掌握时间 `now`。
+/// 返回是不是这次刚掌握的
+pub fn mark_mastered(conn: &Connection, id: i64, kinds: &[u8], now: i64) -> rusqlite::Result<bool> {
+    let Some(w) = get_word(conn, id)? else {
+        return Ok(false);
+    };
+    if w.mastered_at.is_some() || word_status(&w, kinds) != WordStatus::Mastered {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE words SET mastered_at = ?2 WHERE id = ?1 AND mastered_at IS NULL",
+        params![id, now],
+    )?;
+    Ok(true)
+}
 const DAY: i64 = 86_400;
 
 /// `utc_offset` 是本地时区相对 UTC 的秒数（东八区为 28800），用来按本地日期分天。
@@ -1100,14 +1124,23 @@ pub fn undo_review(
 ) -> Result<Word, WordError> {
     conn.execute_batch("BEGIN")?;
     let res = (|| -> Result<(), WordError> {
-        let removed = conn.execute(
-            "DELETE FROM review_log WHERE id =
-                (SELECT MAX(id) FROM review_log WHERE word_id = ?1 AND card = ?2)",
-            params![word_id, card],
-        )?;
-        if removed == 0 {
+        let last: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT id, reviewed_at FROM review_log WHERE id =
+                    (SELECT MAX(id) FROM review_log WHERE word_id = ?1 AND card = ?2)",
+                params![word_id, card],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((log_id, reviewed_at)) = last else {
             return Err(WordError::NotFound);
-        }
+        };
+        conn.execute("DELETE FROM review_log WHERE id = ?1", [log_id])?;
+        // 这次评分让它掌握的：掌握时间一起撤掉
+        conn.execute(
+            "UPDATE words SET mastered_at = NULL WHERE id = ?1 AND mastered_at = ?2",
+            params![word_id, reviewed_at],
+        )?;
         match prev {
             Some((state, due_at)) => {
                 write_state(conn, word_id, card, state, due_at)?;
@@ -1274,13 +1307,14 @@ pub fn import_entries(
                 continue;
             };
             let inserted = conn.execute(
-                "INSERT OR IGNORE INTO words (word, created_at, suspended, flagged)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR IGNORE INTO words (word, created_at, suspended, flagged, mastered_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     e.word.trim(),
                     e.created_at.unwrap_or(now),
                     e.suspended,
-                    e.flagged
+                    e.flagged,
+                    e.mastered_at
                 ],
             )?;
             // 新插入的单词 id 要马上取：下面新建单词本也会改 last_insert_rowid
@@ -1871,6 +1905,41 @@ mod tests {
         // 没有可撤销的记录时报错，状态不变
         undo_review(&c, w.id, 0, None).unwrap();
         assert!(undo_review(&c, w.id, 0, None).is_err());
+    }
+
+    #[test]
+    fn mastered_at_is_set_once_and_cleared_by_undo_or_reset() {
+        let c = mem();
+        let w = add_word(&c, "cat", "", "").unwrap();
+        let at = |c: &Connection| get_word(c, w.id).unwrap().unwrap().mastered_at;
+        // 间隔不到 21 天：还没掌握
+        save_review(&c, w.id, 0, &state(10), 5000, 3, 1000).unwrap();
+        assert!(!mark_mastered(&c, w.id, &[0], 1000).unwrap());
+        // 到 21 天：掌握，记下时间
+        save_review(&c, w.id, 0, &state(25), 9000, 3, 2000).unwrap();
+        assert!(mark_mastered(&c, w.id, &[0], 2000).unwrap());
+        assert_eq!(at(&c), Some(2000));
+        // 只看选了的复习方式：多选一种还没学过的就不算
+        assert!(!mark_mastered(&c, 9999, &[0], 2000).unwrap());
+        // 已经掌握过的不再改时间，忘了也保留
+        save_review(&c, w.id, 0, &state(0), 9500, 1, 3000).unwrap();
+        save_review(&c, w.id, 0, &state(30), 9900, 3, 4000).unwrap();
+        assert!(!mark_mastered(&c, w.id, &[0], 4000).unwrap());
+        assert_eq!(at(&c), Some(2000));
+        // 撤销不是让它掌握的那次评分：掌握时间不变
+        undo_review(&c, w.id, 0, Some((&state(0), 9500))).unwrap();
+        assert_eq!(at(&c), Some(2000));
+        // 撤销让它掌握的那次：清掉
+        undo_review(&c, w.id, 0, Some((&state(0), 9500))).unwrap();
+        undo_review(&c, w.id, 0, Some((&state(10), 5000))).unwrap();
+        assert_eq!(at(&c), None);
+        // 重置进度也清掉
+        save_review(&c, w.id, 0, &state(25), 9000, 3, 6000).unwrap();
+        assert!(mark_mastered(&c, w.id, &[0], 6000).unwrap());
+        assert_eq!(reset_progress(&c, w.id).unwrap().mastered_at, None);
+        // 选了两种复习方式、只学过一种：不算掌握
+        save_review(&c, w.id, 0, &state(25), 9000, 3, 7000).unwrap();
+        assert!(!mark_mastered(&c, w.id, &[0, 1], 7000).unwrap());
     }
 
     fn items(q: Vec<QueueItem>) -> Vec<(String, u8)> {

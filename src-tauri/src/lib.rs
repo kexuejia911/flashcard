@@ -1,3 +1,4 @@
+mod achieve;
 mod audio;
 mod db;
 mod ecdict;
@@ -123,7 +124,8 @@ fn review_stats(
 }
 
 /// 给单词的某张卡打分（1 重来 / 2 困难 / 3 良好 / 4 简单），返回更新后的单词。
-/// `weights` 是自动优化出的 19 个参数（没有就用默认的），`retention` 是目标保持率。
+/// `weights` 是自动优化出的 19 个参数（没有就用默认的），`retention` 是目标保持率；
+/// `cards` 是设置里选的复习方式，评完分按它判断这个词是不是刚掌握（记下掌握时间）。
 #[tauri::command]
 fn review_word(
     state: State<'_, AppState>,
@@ -132,6 +134,7 @@ fn review_word(
     rating: u8,
     weights: Option<Vec<f64>>,
     retention: f64,
+    cards: Vec<u8>,
 ) -> Result<Word, String> {
     let r = srs::Rating::from_u8(rating).ok_or_else(|| format!("无效的评分：{rating}"))?;
     if !db::CARD_KINDS.contains(&card) {
@@ -150,6 +153,7 @@ fn review_word(
     let (next, due_in) = srs::schedule_fuzzed(&params, prev, r, now, seed);
     db::save_review(&conn, id, card, &next, now + due_in, rating, now)
         .map_err(|e| e.to_string())?;
+    db::mark_mastered(&conn, id, &cards, now).map_err(|e| e.to_string())?;
     db::get_word(&conn, id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "该单词不存在".to_string())
@@ -311,6 +315,37 @@ fn import_preset(
     db::import_preset(&*state.conn()?, &preset, &book, db::now_secs()).map_err(|e| e.to_string())
 }
 
+/// 掌握墙：掌握过的词，最近掌握的在前
+#[tauri::command]
+fn mastery_list(state: State<'_, AppState>) -> Result<Vec<achieve::Mastery>, String> {
+    achieve::mastery_list(&*state.conn()?).map_err(|e| e.to_string())
+}
+
+/// 有记录的年份（新的在前），`utc_offset` 同 `review_stats`
+#[tauri::command]
+fn summary_years(state: State<'_, AppState>, utc_offset: i64) -> Result<Vec<i64>, String> {
+    achieve::summary_years(&*state.conn()?, utc_offset).map_err(|e| e.to_string())
+}
+
+/// 某一年的年度总结
+#[tauri::command]
+fn year_summary(
+    state: State<'_, AppState>,
+    year: i64,
+    utc_offset: i64,
+) -> Result<achieve::YearSummary, String> {
+    achieve::year_summary(&*state.conn()?, year, utc_offset).map_err(|e| e.to_string())
+}
+
+/// 成就徽章（挑战类的在前端算）
+#[tauri::command]
+fn achievements(
+    state: State<'_, AppState>,
+    utc_offset: i64,
+) -> Result<Vec<achieve::Achievement>, String> {
+    achieve::achievements(&*state.conn()?, utc_offset).map_err(|e| e.to_string())
+}
+
 /// 隔天以上的复习次数（自动优化 FSRS 参数要够 `optimize::MIN_REVIEWS` 次）
 #[tauri::command]
 fn fsrs_review_count(state: State<'_, AppState>) -> Result<usize, String> {
@@ -434,7 +469,11 @@ pub fn run() {
             fsrs_review_count,
             list_presets,
             import_preset,
-            auto_optimize
+            auto_optimize,
+            mastery_list,
+            summary_years,
+            year_summary,
+            achievements
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

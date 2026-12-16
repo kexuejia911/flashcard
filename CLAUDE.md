@@ -11,9 +11,10 @@
 - **加词规则**：仅填单词（和可选备注）；音标、词性、中英文释义来自离线词库 ECDICT；词库未收录的词禁止添加（提示拼写相近候选）
 - **开源合规**：软件与仓库不含任何有道内容，不抓取有道释义或例句；**例句仅用户自写**
 - **发音策略**：真人发音仅在**首次播放**时从有道下载并缓存，不预装、加词时不下载；不可用时回退系统语音，设置中可关闭
-- **删除与重置**：删单词时同步删除用户内容与复习记录，**仅保留发音缓存**；重置进度只删 `review_state`，保留 `review_log`
+- **删除与重置**：删单词时同步删除用户内容与复习记录，**仅保留发音缓存**；重置进度只删 `review_state` 并清空 `mastered_at`，保留 `review_log`
 - **复习展示**：评分按钮**不显示「多久后再出现」**，卡片不显示稳定性；文档不写死 FSRS 复习间隔天数
 - **复习入口**：启动默认进复习开始页；开始复习后不可切换单词本
+- **成就**：单词首次达到「已掌握」时记 `words.mastered_at` 并进掌握墙，之后遗忘也保留（撤销那次评分或重置进度才清除）；年度总结与徽章都由 `review_log` 现算，不另存表；挑战类徽章读前端 `challenge.best`
 - **挑战**：生存模式（3 条命、四选一，看词选义 / 看义选词 / 听音选词），只用学过的词出题，不写复习记录、不影响 FSRS
 - **正式发布前不做兼容**：表结构变更直接改 `db::init_schema`（`SCHEMA_VERSION` 保持 1）；备份格式、CSV 表头、localStorage 键、Tauri 命令名改名即彻底同步，不兼容旧格式，本地库用一次性脚本转换
 - **暂不做图片功能**
@@ -46,6 +47,7 @@
 | `db.rs` | 建表、词库查询（`dict_entry` / `suggest` / `require_in_dict`）、单词与单词本 CRUD、发音缓存、复习队列、统计、导入；函数只依赖 `&Connection`，单测用内存库 + `ECDICT_SCHEMA` |
 | `ecdict.rs` | 词库格式化纯函数：`format`（中文释义）、`format_en`（英文释义）、`phonetic`（`'`→`ˈ`）、`edit_distance`（含相邻对调） |
 | `srs.rs` | FSRS-5 调度纯函数（`Params` 传参，含 `schedule_fuzzed`）；`schedule` / `previews` 仅单测使用 |
+| `achieve.rs` | 成就查询：`mastery_list`（掌握前的复习/重来次数）、`summary_years` / `year_summary`（按 `utc_offset` 分本地日期）、`achievements`（各系列分档门槛常量 `*_TIERS`，解锁时间取首次达到门槛的那条记录） |
 | `optimize.rs` | 基于复习历史优化 FSRS 参数的纯函数（`eligible_reviews`、`should_optimize`、`optimize`） |
 | `audio.rs` | 请求有道网页发音接口 `https://dict.youdao.com/dictvoice?type=2&audio=<词>`（返回 `audio/mpeg` 成功，JSON 表示无发音；禁用有道释义/例句接口） |
 | `transfer.rs` | JSON 备份、CSV/TXT 读写、GBK 自动识别与单词本拆分（`split_books`）纯函数 |
@@ -60,13 +62,14 @@
 | `i18n.ts` | `t("中文", "English")`、`plural`、`trError`（按固定文案/前缀翻译 Rust 中文错误，改 Rust 错误文案须同步） |
 | `MeaningSwitch.tsx` | 分段选择 `Segmented`、复习页「中 / EN」切换、`useMeaningLang` |
 | `Art.tsx` | `Logo`、`DoneArt`、`EmptyArt` 内联 SVG、`bookColor`、`KIND_ICONS` |
-| `App.tsx` | 左侧导航栏（`NAV`：复习、挑战、单词、单词本、统计 + 底部设置，复习徽标 >99 显示 `99+`，`onMouseDown` 阻止抢焦点）、`reviewing` 内存态、`useAutoZoom`（>1100×820 最高放大 1.6 倍） |
-| `Review.tsx` | 复习开始页（范围下拉、卡堆、开始/继续）、复习交互、拼写校验、学习等待倒计时、会话内撤销 |
+| `App.tsx` | 左侧导航栏（`NAV`：复习、挑战、单词、单词本、统计、成就 + 底部设置，复习徽标 >99 显示 `99+`，`onMouseDown` 阻止抢焦点）、`reviewing` 内存态、`useAutoZoom`（>1100×820 最高放大 1.6 倍） |
+| `Review.tsx` | 复习开始页（范围下拉、卡堆、开始/继续）、复习交互、拼写校验、学习等待倒计时、会话内撤销、刚掌握时右下角 `MasteredToast`（`review_word` 传 `cards`，后端 `db::mark_mastered` 判定） |
 | `WordList.tsx` | 双栏单词列表、增删（`parseSuggest` 解析候选词，改 Rust `NotInDict` 文案须同步）、行内编辑 `EditRow`（`PosPicker`、`BookPicker`）、筛选排序；导出 `showBookInWordList` |
 | `Books.tsx` | 单词本管理与内置考试词表（`presetInfo`，导入/删除单词本均用 `ConfirmDialog` 弹框确认）；删除当前复习范围时退回全部 |
 | `Dialog.tsx` | `ConfirmDialog`：原生 `<dialog>` 模态确认框（挂载即 `showModal`，Esc/点遮罩/取消走 `onCancel`；`danger` 时默认聚焦「取消」） |
 | `Challenge.tsx` / `survival.ts` | 生存挑战页 / 纯前端出题计分逻辑（`makeQuestion` 优先同词性干扰项、`answer`、`nextQuestion`、`finish`）；不写 `review_log`、不影响 FSRS。进行中的一局存在模块变量 `savedGame`，切页不丢。`survival.ts` 不能叫 `challenge.ts`（与 `Challenge.tsx` 仅大小写不同，tsc 报错） |
-| `Stats.tsx` | 统计卡片、状态分布条、近 30 天与未来 7 天纯 CSS 柱状图 |
+| `Stats.tsx` | 统计卡片（导出 `Tile`）、状态分布条、近 30 天与未来 7 天纯 CSS 柱状图 |
+| `Achievements.tsx` | 成就页三视图：掌握墙（排序、遗忘的标「巩固中」）、年度总结、成就徽章（`FAMILIES` 文案；多档系列一卡一组，单档的合为「特别成就」；铜/银/金/紫/蓝用 `--medal-1..5`） |
 | `Settings.tsx` / `Transfer.tsx` | 设置分组面板与文件导入导出（`@tauri-apps/plugin-dialog`） |
 
 ### `localStorage` 键（无设置表）
@@ -78,7 +81,7 @@
 ### SQLite 表结构
 
 - `ecdict.ecdict(word PK NOCASE, phonetic, translation, rank, definition)`：只读词库；`rank`（COCA 优先，次选 BNC，0 为未知）用于候选词与预设导入排序
-- `words(id, word UNIQUE NOCASE, note, pos, meaning, meaning_en, example, example_zh, created_at, suspended, flagged)`：`pos`/`meaning`/`meaning_en` 仅存用户自定义值，与词库一致存 `NULL`（`db::save_fields`）以自动跟随词库；`suspended` 排除出队列/统计四类/预测；易忘词按最大 `lapses >= 4`（`LEECH_LAPSES`）前端现算
+- `words(id, word UNIQUE NOCASE, note, pos, meaning, meaning_en, example, example_zh, created_at, suspended, flagged, mastered_at)`：`pos`/`meaning`/`meaning_en` 仅存用户自定义值，与词库一致存 `NULL`（`db::save_fields`）以自动跟随词库；`suspended` 排除出队列/统计四类/预测；易忘词按最大 `lapses >= 4`（`LEECH_LAPSES`）前端现算；`mastered_at` 为首次掌握时间（随 JSON 备份导入导出）
 - `books(id, name UNIQUE NOCASE, created_at)` + `word_books(word_id, book_id)`：按 `id` 排序，名字经 `db::normalize_book` 清洗（去 `,;，；、`、最长 20 字 `BOOK_MAX_CHARS`）。界面统一称「单词本」（词库专指 ECDICT）
 - `review_state(word_id, card, due_at, phase, step, reps, lapses, stability, difficulty, interval_days, last_review)`：主键 `(word_id, card)`，无行即未学习；`card` 0 看词识义 / 1 看义想词 / 2 看义拼写 / 3 听音拼写；`phase` 1 学习中 / 2 复习 / 3 重新学习
 - `review_log(id, word_id, card, rating 1-4, reviewed_at)`

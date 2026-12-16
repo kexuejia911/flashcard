@@ -25,6 +25,7 @@
 - **单词本与内置词表**：支持创建、重命名、删除彩色单词本（删除仅移除分类，保留单词与进度），可按单个单词本定向复习；内置中考、高考、四级、六级、考研、雅思、托福、GRE 及美国入籍考试词表，支持按词频一键导入（导入前弹框确认新增词数）。
 - **灵活筛选与管理**：支持搜索单词、释义、例句、备注及单词本；按状态（今日待复习 / 未学习 / 学习中 / 巩固中 / 已掌握 / 星标 / 易忘词 / 已暂停）与单词本筛选；支持星标、暂停复习、重置进度与删除（均需二次确认，删除仅保留发音缓存）。
 - **生存挑战**：用已学过的单词出四选一（看词选义 / 看义选词 / 听音选词，可勾选、可按单词本出题），共 3 条命，答错扣一条，命用完或全部答完即结束；记录最高分与最长连对，结算时列出答错的单词。挑战不影响复习进度。
+- **成就**：单词所有已启用复习方式的间隔都达到 21 天即视为真正记住，复习时弹出提示并收进「掌握墙」，记录掌握日期、用时、复习与答错次数（之后遗忘也保留）；「年度总结」按年展示复习次数与天数、最长连续、新学与掌握数、每月柱状图和年度高光（最拼的一天、最常复习的时段、最难缠的单词）；「成就徽章」分铜银金多档，未解锁的显示进度。
 - **学习统计与系统提醒**：提供今日复习、今日新学、今日记忆率、连续复习天数、学习进度分布、近 30 天复习记录及未来 7 天待复习预测；支持系统通知提醒、关闭窗口最小化到托盘、开机自启动及单实例唤起。
 - **阅读与界面体验**：索引卡视觉风格，浅色/深色模式跟随系统，支持中英双语界面、窗口放大自动等比缩放，以及 **Literata**（默认印刷体）与 **Andika**（易读无衬线体）两款英文字体（禁用斜体，清晰区分 `I`、`l`、`1`）。
 
@@ -67,7 +68,7 @@
 
 在「设置」页底部进行数据迁移与备份：
 
-- **JSON 备份**：包含全部单词内容与复习进度，适合跨设备恢复（发音将在播放时重新下载）。
+- **JSON 备份**：包含全部单词内容、复习进度与掌握时间，适合跨设备恢复（发音将在播放时重新下载）。
 - **CSV / TXT 表格**：支持 Excel 编辑，不含复习进度。无表头时默认第 1 列为单词、第 2 列为中文释义；有表头时自动识别中英文列名（单词/`word`、词性/`pos`、中文释义/`meaning`、英文释义/`definition`、英文例句/`example`、例句翻译/`exampleZh`、备注/`note`、单词本/`list`），兼容逗号/Tab 分隔及 UTF-8/GBK 编码。
 - 导入时自动跳过已存在及词库未收录单词（已存在单词仍会归入指定单词本），未填写释义自动补全词库默认释义。
 - **本地数据目录**：`%APPDATA%\com.kexuejia.flashcard\`，包含 `flashcard.db`（SQLite 数据库）与 `audio\`（发音缓存），复制该目录即可完整备份。
@@ -136,6 +137,7 @@ The offline dictionary is bundled with the installer, so lookups and reviews wor
 - **Word Lists & Built-in Exam Packs**: Create, rename, and delete color-coded word lists (deleting a list preserves its words and progress) for focused review sessions. Includes one-click frequency-sorted imports (with a confirmation dialog showing how many words will be added) for Zhongkao, Gaokao, CET-4, CET-6, Kaoyan, IELTS, TOEFL, GRE, and US Citizenship (USCIS) vocabulary.
 - **Filtering & Organization**: Search across words, definitions, examples, notes, and lists; filter by status (Due today / New / Learning / Young / Mastered / Starred / Leeches / Suspended) or word list; star, suspend, reset progress, or delete words (audio cache is preserved on deletion).
 - **Survival Challenge**: Multiple-choice quizzes built from words you've learned (Word → meaning / Meaning → word / Audio → word, selectable and scoped by word list). You have 3 lives and lose one per mistake; the round ends when you run out or answer every word. Best score and longest streak are recorded, and missed words are listed at the end. Challenges don't affect review progress.
+- **Achievements**: A word counts as truly learned once every enabled review method reaches a 21-day interval. You get a toast during review and the word lands on the **Mastery wall** with its date, days taken, reviews and misses (kept even if forgotten later). **Year in review** shows yearly reviews and review days, longest streak, new and mastered words, a monthly chart and highlights (busiest day, favorite time of day, toughest words). **Badges** come in bronze, silver and gold tiers, with progress shown for locked ones.
 - **Statistics & Reminders**: Track daily reviews, new cards, recall rate, streak, mastery distribution, 30-day review history, and a 7-day forecast. Supports system notifications, minimize-to-tray on close, launch at Windows startup, and single-instance window activation.
 - **Reading-Friendly UI**: Index-card aesthetic, automatic system light/dark mode, Chinese/English UI, automatic scaling on large windows, and a choice between **Literata** (classic book serif, default) and **Andika** (learner-friendly sans-serif) — no italics, with clear distinction between `I`, `l`, and `1`.
 
@@ -178,7 +180,7 @@ On spelling cards, correct answers are rated **Hard / Good / Easy**, while incor
 
 Available at the bottom of the Settings page:
 
-- **JSON Backup**: Exports all word data and review progress for migrating or restoring across devices (audio is re-downloaded on playback).
+- **JSON Backup**: Exports all word data, review progress and mastery dates for migrating or restoring across devices (audio is re-downloaded on playback).
 - **CSV / TXT Tables**: Excel-compatible export without review progress. Headerless files map column 1 to word and column 2 to Chinese definition; header rows auto-detect English or Chinese column names (`word`, `pos`, `meaning`, `definition`, `example`, `exampleZh`, `note`, `list`), supporting comma/tab delimiters and UTF-8/GBK encodings.
 - Existing words and words missing from the dictionary are skipped during import (existing words are still added to the specified word list); empty definitions fall back to the dictionary.
 - **Local Data Folder**: `%APPDATA%\com.kexuejia.flashcard\` containing `flashcard.db` (SQLite) and `audio\` (cached MP3s). Back up this folder to preserve all data.

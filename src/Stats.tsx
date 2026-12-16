@@ -151,7 +151,7 @@ export default function StatsPage() {
   );
 }
 
-function Tile({ icon: Icon, label, value, unit }: { icon: LucideIcon; label: string; value: number | string; unit: string }) {
+export function Tile({ icon: Icon, label, value, unit }: { icon: LucideIcon; label: string; value: number | string; unit: string }) {
   return (
     <div className="tile">
       <div className="tile-label">

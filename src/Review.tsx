@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { Check, CirclePause, Hourglass, LibraryBig, Plus, Star, StickyNote, TriangleAlert, Undo2, Volume2, X } from "lucide-react";
+import { Check, CirclePause, Hourglass, LibraryBig, Plus, Star, StickyNote, TriangleAlert, Trophy, Undo2, Volume2, X } from "lucide-react";
 import { DoneArt, EmptyArt, KIND_ICONS } from "./Art";
 import {
   CardKind,
@@ -100,6 +100,13 @@ export default function Review({
   // 本次复习里的评分记录，可以一步步撤销
   const [history, setHistory] = useState<Rated[]>([]);
   const [meaningLang, setMeaningLang] = useMeaningLang();
+  // 刚掌握的词：弹一条庆祝提示，几秒后自己消失
+  const [mastered, setMastered] = useState<Word | null>(null);
+  useEffect(() => {
+    if (!mastered) return;
+    const id = setTimeout(() => setMastered(null), 4500);
+    return () => clearTimeout(id);
+  }, [mastered]);
 
   // 复习范围（按单词本），只在开始页能选。单词本列表只在打开复习页时取一次
   const [scope, setScope] = useState<BookScope>(getReviewScope);
@@ -254,6 +261,7 @@ export default function Review({
       setError(null);
       try {
         const updated = await reviewWord(current.word.id, current.card, rating);
+        if (updated.masteredAt !== null && current.word.masteredAt === null) setMastered(updated);
         // 今天之内又到期的卡（学习 / 重学步骤里的）放回队尾，这一轮里再练
         const due = cardOf(updated, current.card)?.dueAt;
         const again = due !== undefined && due <= endOfToday();
@@ -291,6 +299,7 @@ export default function Review({
           ? await undoReview(last.before.word, card)
           : await setWordFlags(last.before.word.id, { suspended: false });
       const requeued = last.kind === "rate" && last.requeued;
+      if (restored.masteredAt === null) setMastered((m) => (m?.id === restored.id ? null : m));
       setHistory((h) => h.slice(0, -1));
       setQueue((q) => {
         let rest = (q ?? []).map((x) => (x.word.id === restored.id ? { ...x, word: restored } : x));
@@ -392,6 +401,9 @@ export default function Review({
     return () => window.removeEventListener("keydown", listener);
   }, []);
 
+  // 用 position: fixed 显示，复习中和做完了的页面都放一份
+  const masteredToast = mastered && <MasteredToast w={mastered} onClose={() => setMastered(null)} />;
+
   if (queue === null) {
     return <p className="empty">{error ?? t("加载中…", "Loading…")}</p>;
   }
@@ -463,6 +475,7 @@ export default function Review({
             </button>
           )}
         </div>
+        {masteredToast}
       </div>
     );
   }
@@ -510,6 +523,7 @@ export default function Review({
             <p>{t(`本次共复习 ${doneCount} 张卡片。`, `You reviewed ${plural(doneCount, "card")} this session.`)}</p>
           )}
           {actions}
+          {masteredToast}
         </div>
       );
     }
@@ -563,6 +577,7 @@ export default function Review({
           </p>
         )}
         {actions}
+        {masteredToast}
       </div>
     );
   }
@@ -766,6 +781,22 @@ export default function Review({
       </div>
 
       {error && <p className="msg error">{error}</p>}
+      {masteredToast}
+    </div>
+  );
+}
+
+/** 刚掌握一个词时的提示 */
+function MasteredToast({ w, onClose }: { w: Word; onClose: () => void }) {
+  return (
+    <div className="mastered-toast" role="status" onClick={onClose}>
+      <span className="toast-icon">
+        <Trophy size={20} />
+      </span>
+      <span>
+        <b lang="en">{w.word}</b> {t("已掌握！", "mastered!")}
+        <small>{t("已收进「成就 · 掌握墙」", "Added to Achievements · Mastery wall")}</small>
+      </span>
     </div>
   );
 }

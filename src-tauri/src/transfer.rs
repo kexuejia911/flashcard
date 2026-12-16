@@ -31,6 +31,8 @@ pub struct Entry {
     pub suspended: bool,
     pub flagged: bool,
     pub books: Vec<String>,
+    /// 第一次掌握的时间（成就里的掌握墙用）
+    pub mastered_at: Option<i64>,
 }
 
 /// 一张卡的复习进度，字段同 `SrsState`（阶段存数字 1 学习中 / 2 复习 / 3 重新学习）。
@@ -106,6 +108,7 @@ impl From<&Word> for Entry {
             suspended: w.suspended,
             flagged: w.flagged,
             books: w.books.iter().map(|b| b.name.clone()).collect(),
+            mastered_at: w.mastered_at,
         }
     }
 }
@@ -360,6 +363,7 @@ mod tests {
                     name: "水果".into(),
                 },
             ],
+            mastered_at: reviewed.then_some(4500),
         }
     }
 
@@ -378,6 +382,10 @@ mod tests {
         assert_eq!((r.reps, r.lapses, r.interval_days), (2, 1, 5));
         assert_eq!(r.to_state(), srs());
         assert!(entries[1].cards.is_empty());
+        assert_eq!(
+            (entries[0].mastered_at, entries[1].mastered_at),
+            (Some(4500), None)
+        );
         assert!(entries[0].suspended && !entries[0].flagged);
         assert!(!entries[1].suspended && entries[1].flagged);
     }
